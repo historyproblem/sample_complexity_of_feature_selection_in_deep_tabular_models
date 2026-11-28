@@ -445,6 +445,18 @@ def _run_recovery_pass(
 
     OmegaConf.update(cfg, "model.lambda_coef", 0.0, merge=False)
     OmegaConf.update(cfg, "training_arguments.adaptive_lambda.enabled", False, merge=False)
+    recovery_bn_cfg = getattr(cyclic_cfg, "recovery_batchnorm_recalibration", None)
+    if recovery_bn_cfg is not None:
+        OmegaConf.update(
+            cfg,
+            "training_arguments.pre_training_batchnorm_recalibration",
+            {
+                "enabled": bool(getattr(recovery_bn_cfg, "enabled", False)),
+                "num_batches": int(getattr(recovery_bn_cfg, "num_batches", 200)),
+            },
+            merge=False,
+            force_add=True,
+        )
     _set_disabled_channels_structural(cfg, disabled_channels)
     _configure_run_history(cfg, output_root / stage_name)
 

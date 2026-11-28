@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import math
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -982,11 +983,13 @@ class BatchNormRecalibrationState:
         *,
         device: str,
         progress_context: ProgressContext | None = None,
+        bn_only: bool = False,
     ) -> dict[str, Any]:
         batchnorm_modules = [
             module
             for module in model.modules()
             if isinstance(module, nn.modules.batchnorm._BatchNorm)
+            and (not bn_only or module.track_running_stats)
         ]
         if not batchnorm_modules:
             info = {
@@ -1001,6 +1004,11 @@ class BatchNormRecalibrationState:
                 "eval_gate_mode": self.eval_gate_mode,
                 "reason": "no_batchnorm_modules",
             }
+            if bn_only:
+                info.update(
+                    position="before_training", data_split="train",
+                    bn_only=True, optimizer_steps=0,
+                )
             parts: list[str] = []
             progress_prefix = _progress_prefix(progress_context)
             if progress_prefix is not None:
@@ -1018,6 +1026,8 @@ class BatchNormRecalibrationState:
 
         gumbel_modules = get_gumbel_modules(model)
         original_training = bool(model.training)
+        original_module_modes = [(module, module.training) for module in model.modules()]
+        original_bn_momenta = [module.momentum for module in batchnorm_modules]
         original_train_gate_mode, original_eval_gate_mode = _resolve_model_gumbel_gate_modes(model)
         batches_processed = 0
         examples_processed = 0
@@ -1034,9 +1044,20 @@ class BatchNormRecalibrationState:
                     eval_gate_mode=self.eval_gate_mode,
                 )
 
-            model.train()
+            if bn_only:
+                model.eval()
+                for module in batchnorm_modules:
+                    module.train()
+                    module.momentum = None
+            else:
+                model.train()
 
-            with torch.no_grad():
+            if bn_only:
+                from .pruning_measurement import isolated_diagnostic_rng
+                rng_scope = isolated_diagnostic_rng(dataloader)
+            else:
+                rng_scope = nullcontext()
+            with rng_scope, torch.no_grad():
                 for batch in dataloader:
                     X, y = _extract_batch_tensors(batch)
                     X, y = X.to(device), y.to(device)
@@ -1053,7 +1074,12 @@ class BatchNormRecalibrationState:
                     eval_gate_mode=original_eval_gate_mode,
                 )
 
-            if original_training:
+            if bn_only:
+                for module, momentum in zip(batchnorm_modules, original_bn_momenta):
+                    module.momentum = momentum
+                for module, training in original_module_modes:
+                    module.training = training
+            elif original_training:
                 model.train()
             else:
                 model.eval()
@@ -1069,6 +1095,13 @@ class BatchNormRecalibrationState:
             "train_gate_mode": self.train_gate_mode,
             "eval_gate_mode": self.eval_gate_mode,
         }
+        if bn_only:
+            info.update(
+                position="before_training",
+                data_split="train",
+                bn_only=True,
+                optimizer_steps=0,
+            )
 
         parts: list[str] = []
         progress_prefix = _progress_prefix(progress_context)
@@ -1663,6 +1696,20 @@ def _build_batchnorm_recalibration(
     )
 
 
+def _build_pre_training_batchnorm_recalibration(
+    training_arguments: DictConfig,
+) -> BatchNormRecalibrationState | None:
+    cfg = getattr(training_arguments, "pre_training_batchnorm_recalibration", None)
+    if cfg is None or not bool(getattr(cfg, "enabled", False)):
+        return None
+    return BatchNormRecalibrationState(
+        num_batches=int(getattr(cfg, "num_batches", 200)),
+        reset_running_stats=True,
+        train_gate_mode=None,
+        eval_gate_mode=None,
+    )
+
+
 def _build_collapse_guard(training_arguments: DictConfig) -> CollapseGuard | None:
     cfg = getattr(training_arguments, "collapse_guard", None)
     if cfg is None or not bool(getattr(cfg, "enabled", False)):
@@ -1835,6 +1882,9 @@ def train(model: nn.Module,
     lambda_warmup = _build_lambda_warmup(training_arguments)
     gate_mode_schedule = _build_gate_mode_schedule(training_arguments)
     batchnorm_recalibration = _build_batchnorm_recalibration(training_arguments)
+    pre_training_batchnorm_recalibration = _build_pre_training_batchnorm_recalibration(
+        training_arguments
+    )
     collapse_guard = _build_collapse_guard(training_arguments)
     gradient_norm_cfg = getattr(training_arguments, "gradient_norm_logging", None)
     adaptive_lambda = _build_adaptive_lambda(
@@ -1851,6 +1901,7 @@ def train(model: nn.Module,
     completed_epochs = 0
     stop_info: dict[str, Any] | None = None
     recalibration_info: dict[str, Any] | None = None
+    pre_training_recalibration_info: dict[str, Any] | None = None
     if training_ledger is None:
         training_ledger = {"global_training_epoch": int(adaptive_epoch_offset),
             "search_epochs_consumed": 0, "optimizer_updates": 0, "consumed_training_examples": 0}
@@ -1904,7 +1955,8 @@ def train(model: nn.Module,
         if adaptive_rebase is not None:
             raise ValueError("Exact resume is not a recovery-to-search handoff")
         if any(state is not None for state in (early_stopping, lambda_warmup,
-                gate_mode_schedule, batchnorm_recalibration, collapse_guard)):
+                gate_mode_schedule, batchnorm_recalibration,
+                pre_training_batchnorm_recalibration, collapse_guard)):
             raise ValueError("Exact resume of legacy auxiliary schedules/guards is unsupported")
         from .pruning_resume import restore_exact_epoch_checkpoint
         checkpoint = torch.load(exact_resume_checkpoint, map_location=device, weights_only=True)
@@ -1916,6 +1968,20 @@ def train(model: nn.Module,
         completed_epochs = epoch_num - 1
     if runtime_initialized_callback is not None:
         runtime_initialized_callback(model, adaptive_lambda)
+    if pre_training_batchnorm_recalibration is not None:
+        pre_training_recalibration_info = pre_training_batchnorm_recalibration.apply(
+            model,
+            dataloaders.train_dataloader,
+            device=device,
+            progress_context=progress_context,
+            bn_only=True,
+        )
+        if run_history is not None:
+            runtime_metadata = dict(run_history.runtime_metadata)
+            runtime_metadata["pre_training_batchnorm_recalibration"] = (
+                pre_training_recalibration_info
+            )
+            run_history.set_runtime_metadata(runtime_metadata)
     while epoch_num <= total_epochs:
         audit_seed = getattr(training_arguments, "audit_data_seed", None)
         if audit_seed is not None:
@@ -2347,6 +2413,8 @@ def train(model: nn.Module,
             "last_valid_metrics": last_valid_metrics,
             "test_metrics": {},
             "test_evaluation_disabled": True,
+            **({"pre_training_batchnorm_recalibration": pre_training_recalibration_info}
+               if pre_training_recalibration_info is not None else {}),
             **({"adaptive_lambda": adaptive_lambda.summary_state()}
                if adaptive_lambda is not None else {}),
             **({"adaptive_lambda_state": adaptive_lambda.state_dict()}
@@ -2428,6 +2496,8 @@ def train(model: nn.Module,
     result["training_ledger"] = deepcopy(training_ledger)
     if recalibration_info is not None:
         result["batchnorm_recalibration"] = recalibration_info
+    if pre_training_recalibration_info is not None:
+        result["pre_training_batchnorm_recalibration"] = pre_training_recalibration_info
     if stop_info is not None:
         result.update(stop_info)
     return result
