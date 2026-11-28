@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "experiment": "mobilenetv2_single_pass_weight_handoff",
+  "output": "outputs/runs/mobilenet_six_handoff_20261129",
+  "data": "data/tiny-imagenet-200",
+  "reference_archive": "outputs/baselines/mobilenet_baseline_partial.tar.gz",
+  "common": {
+    "seed": 42,
+    "soft_drop": 0.06,
+    "hard_drop": 0.1,
+    "gate_threshold": 0.9,
+    "mask_threshold": 0.9,
+    "bn_batches": 200
+  },
+  "searches": [
+    {
+      "id": "l1em3_s30",
+      "lambda_init": 0.001,
+      "search_epochs": 30,
+      "recovery_epochs": 15,
+      "warmup_epochs": 10
+    },
+    {
+      "id": "l1em3_s20",
+      "lambda_init": 0.001,
+      "search_epochs": 20,
+      "recovery_epochs": 25,
+      "warmup_epochs": 7
+    },
+    {
+      "id": "l3em3_s30",
+      "lambda_init": 0.003,
+      "search_epochs": 30,
+      "recovery_epochs": 15,
+      "warmup_epochs": 10
+    },
+    {
+      "id": "l3em3_s20",
+      "lambda_init": 0.003,
+      "search_epochs": 20,
+      "recovery_epochs": 25,
+      "warmup_epochs": 7
+    }
+  ],
+  "runs": [
+    {
+      "id": "run01_l1em3_30_15_bn0",
+      "search": "l1em3_s30",
+      "bn": false
+    },
+    {
+      "id": "run02_l1em3_20_25_bn0",
+      "search": "l1em3_s20",
+      "bn": false
+    },
+    {
+      "id": "run03_l3em3_30_15_bn0",
+      "search": "l3em3_s30",
+      "bn": false
+    },
+    {
+      "id": "run04_l3em3_20_25_bn0",
+      "search": "l3em3_s20",
+      "bn": false
+    },
+    {
+      "id": "run05_l3em3_30_15_bn200",
+      "search": "l3em3_s30",
+      "bn": true
+    },
+    {
+      "id": "run06_l3em3_20_25_bn200",
+      "search": "l3em3_s20",
+      "bn": true
+    }
+  ]
+}

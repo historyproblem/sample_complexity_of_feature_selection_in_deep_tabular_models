@@ -726,6 +726,9 @@ def run_cyclic_channel_pruning_training(
     config: DictConfig,
     output_root: Path,
     progress_context: dict[str, Any] | None = None,
+    *,
+    search_only: bool = False,
+    reuse_search_from: Path | None = None,
 ) -> dict[str, Any]:
     """Run cyclic channel-dropping followed by per-cycle recovery passes.
 
@@ -735,11 +738,23 @@ def run_cyclic_channel_pruning_training(
     """
     cyclic_cfg = config.cyclic_channel_pruning
     if bool(getattr(cyclic_cfg, "audit_protocol", False)):
+        if search_only or reuse_search_from is not None:
+            raise ValueError("Staged MobileNet execution does not support the legacy audit protocol.")
         from .pruning_audit import run_fixed_pruning_pilot
         return run_fixed_pruning_pilot(config, output_root)
     max_cycles = int(cyclic_cfg.max_cycles)
     handoff_enabled = _weight_handoff_config(config) is not None
     mobile_handoff = _mobile_weight_handoff_enabled(config)
+    if search_only and reuse_search_from is not None:
+        raise ValueError("search_only and reuse_search_from are mutually exclusive.")
+    if (search_only or reuse_search_from is not None) and not mobile_handoff:
+        raise ValueError("Staged search/recovery requires single-pass MobileNet handoff.")
+    output_root = Path(output_root).resolve()
+    if search_only and ((output_root / "single_pass_search.json").exists()
+                        or (output_root / "cycle_0").exists()):
+        raise FileExistsError("Search outputs already exist; refusing to repeat a completed or partial fit.")
+    if reuse_search_from is not None and (output_root / "final").exists():
+        raise FileExistsError("Recovery outputs already exist; refusing to repeat a completed or partial fit.")
     selection_source = str(getattr(
         cyclic_cfg, "channel_selection",
         "handoff_checkpoint" if mobile_handoff else "last_valid_metrics",
@@ -830,7 +845,12 @@ def run_cyclic_channel_pruning_training(
             elif initial_checkpoint is not None:
                 search_initializer = _initial_checkpoint_initializer(initial_checkpoint)
 
-        if search_initializer is None:
+        reused_record = None
+        if reuse_search_from is not None:
+            reused_record = load_single_pass_search(Path(reuse_search_from), cycle_cfg)
+            result = deepcopy(reused_record["search_result"])
+            result["run_dir"] = str(Path(reuse_search_from).resolve() / reused_record["run_dir_relative"])
+        elif search_initializer is None:
             result = run_training(cycle_cfg, progress_context=progress_context)
         else:
             result = run_training(
@@ -898,6 +918,35 @@ def run_cyclic_channel_pruning_training(
         if selection is not None:
             selection["pruning_mask"] = deepcopy(disabled_channels)
             search_selections.append(selection)
+
+        if search_only or reused_record is not None:
+            parameters = count_physical_channel_parameters(cycle_cfg, disabled_channels)
+            if reused_record is not None:
+                if (
+                    selection["checkpoint_sha256"] != reused_record["selection"]["checkpoint_sha256"]
+                    or selection["epoch"] != reused_record["selection"]["epoch"]
+                    or disabled_channels != reused_record["selection"]["pruning_mask"]
+                    or parameters != reused_record["physical_parameters"]
+                ):
+                    raise ValueError("Reused search checkpoint, mask or physical topology changed.")
+            else:
+                if int(result["num_epochs_executed"]) != int(cycle_cfg.training_arguments.num_epochs):
+                    raise ValueError("Shared search must finish its complete configured horizon.")
+                record = {
+                    "artifact_type": "single_pass_channel_search", "version": 1, "status": "completed",
+                    "search_fingerprint": channel_search_fingerprint(cycle_cfg),
+                    "search_config": OmegaConf.to_container(cycle_cfg, resolve=True),
+                    "search_result": result, "selection": selection,
+                    "run_dir_relative": str(Path(result["run_dir"]).resolve().relative_to(output_root)),
+                    "physical_parameters": parameters,
+                    "mask_sha256": hashlib.sha256(json.dumps(disabled_channels, sort_keys=True).encode()).hexdigest(),
+                }
+                output_root.mkdir(parents=True, exist_ok=True)
+                path = output_root / "single_pass_search.json"
+                temporary = path.with_suffix(".tmp")
+                temporary.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                temporary.replace(path)
+                return record
 
         is_final_recovery = (
             converged and stop_on_convergence
@@ -993,6 +1042,9 @@ def run_cyclic_channel_pruning_training(
             "final_retrain_time_sec": final_retrain_time_sec,
             "full_train_time_sec": full_train_time_sec,
             "num_epochs_executed": num_epochs_executed,
+            "actual_epochs_executed_this_call": num_epochs_executed - (
+                int(cycle_results[0]["num_epochs_executed"]) if reuse_search_from is not None else 0
+            ),
             "one_time_baseline_cost_sec": one_time_baseline_cost_sec,
             "one_time_baseline_epochs": one_time_baseline_epochs,
             "baseline_included_in_full_train_time": False,
@@ -1004,3 +1056,61 @@ def run_cyclic_channel_pruning_training(
         encoding="utf-8",
     )
     return cyclic_result
+
+
+def channel_search_fingerprint(config: DictConfig) -> str:
+    """Search-affecting settings, excluding labels and recovery-only options."""
+    data = OmegaConf.to_container(config, resolve=True)
+    history = {key: value for key, value in data.get("run_history", {}).items()
+               if key not in {"root_dir", "run_name", "use_hydra_output_dir"}}
+    cyclic = data["cyclic_channel_pruning"]
+    identity = {key: data.get(key) for key in (
+        "model", "dataloaders", "optimizer", "scheduler", "metrics", "training_arguments",
+        "seed", "channel_pruning", "layer_skipping",
+    )}
+    identity["run_history"] = history
+    identity["selection"] = {key: cyclic.get(key) for key in (
+        "drop_mode", "g_prob_threshold", "threshold_max_param_fraction", "max_param_fraction",
+        "channel_selection", "weight_handoff",
+    )}
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
+def count_physical_channel_parameters(config: DictConfig, mask: Mapping[str, list[int]]) -> int:
+    """Count the actual gate-free topology without loading pretrained weights."""
+    from net_complexity.models.channel_pruning import build_structurally_pruned_model_from_config
+    from net_complexity.models.feature_selection import get_gumbel_modules
+
+    counting = deepcopy(config)
+    OmegaConf.update(counting, "model.backbone.pretrained_weights", None, force_add=True)
+    OmegaConf.update(counting, "model.lambda_coef", 0.0)
+    _set_disabled_channels_structural(counting, dict(mask))
+    with torch.random.fork_rng(devices=[]):
+        model = build_structurally_pruned_model_from_config(counting, counting.channel_pruning)
+        if get_gumbel_modules(model):
+            raise ValueError("Physical parameter counting requires a gate-free model.")
+        return sum(parameter.numel() for parameter in model.parameters())
+
+
+def load_single_pass_search(search_root: Path, search_config: DictConfig | None = None) -> dict[str, Any]:
+    """Read a completed shared search; changed settings never trigger refitting."""
+    search_root = Path(search_root).resolve()
+    path = search_root / "single_pass_search.json"
+    if not path.is_file():
+        raise FileNotFoundError(f"Completed shared search is missing: {path}")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if (record.get("status") != "completed" or record.get("version") != 1
+            or record.get("artifact_type") != "single_pass_channel_search"):
+        raise ValueError("Shared search artifact is incomplete or unsupported.")
+    if search_config is not None and record["search_fingerprint"] != channel_search_fingerprint(search_config):
+        raise ValueError("Shared search configuration changed; refusing reuse or automatic refit.")
+    run_dir = (search_root / record["run_dir_relative"]).resolve()
+    if search_root not in run_dir.parents:
+        raise ValueError("Shared search run directory must remain inside its artifact root.")
+    for name in {"best.pt", "last.pt"}:
+        if not (run_dir / "checkpoints" / name).is_file():
+            raise FileNotFoundError(f"Shared search checkpoint missing: {run_dir / 'checkpoints' / name}")
+    selected = run_dir / "checkpoints" / Path(record["selection"]["checkpoint"]).name
+    if hashlib.sha256(selected.read_bytes()).hexdigest() != record["selection"]["checkpoint_sha256"]:
+        raise ValueError("Shared search checkpoint bytes changed.")
+    return record

@@ -1,5 +1,8 @@
 # MobileNetV2 single-pass weight handoff
 
+For the six-result20+25/30+15 and BN cohort, see
+[the batch runner instructions](mobilenet_six_handoff.md).
+
 `feature/mobilenet-weight-handoff` supports one gated search followed by one
 physically compact recovery. Only search-to-recovery transfer is implemented;
 MobileNet recovery-to-search is not supported. Existing ResNet cyclic behavior
