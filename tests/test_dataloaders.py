@@ -1,4 +1,5 @@
 import warnings
+import shutil
 from collections import Counter
 from pathlib import Path
 
@@ -144,6 +145,22 @@ def test_tinyimagenet_datasets_use_stratified_deterministic_train_valid_split(tm
     ]
     assert valid_names == repeated_valid_names
     assert not set(path.name for path, _ in train_dataset.samples).intersection(valid_names)
+
+
+def test_tinyimagenet_search_needs_no_official_test_files_and_has_repeatable_loader(tmp_path):
+    tiny_root = _create_fake_tinyimagenet(tmp_path)
+    shutil.rmtree(tiny_root / "val")
+    kwargs = dict(path_to_data=str(tiny_root), taskname="tinyimagenet200", batch_size=2,
+                  num_workers=0, num_classes=2, valid_per_class=1, seed=123,
+                  include_test=False, loader_seed=42)
+    loaders = ClassicCVDataloaders(**kwargs)
+    repeated = ClassicCVDataloaders(**kwargs)
+    assert loaders.test_dataloader is None
+    assert len(loaders.train_dataloader.dataset) == 6
+    assert len(loaders.valid_dataloader.dataset) == 2
+    assert loaders.train_dataloader.generator.initial_seed() == 42
+    first_order = list(loaders.train_dataloader.sampler)
+    assert first_order == list(repeated.train_dataloader.sampler)
 
 
 def test_tinyimagenet_val_annotations_and_class_mapping_are_shared(tmp_path):

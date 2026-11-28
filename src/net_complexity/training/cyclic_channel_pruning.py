@@ -80,7 +80,10 @@ backbone (ResNet50/101/152).
 """
 from __future__ import annotations
 
+import hashlib
+import io
 import json
+import math
 import re
 from collections import defaultdict
 from copy import deepcopy
@@ -429,6 +432,7 @@ def _run_recovery_pass(
     is_final: bool,
     progress_context: dict[str, Any] | None,
     model_initializer: Callable[[Any], None] | None = None,
+    search_handoff: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     cyclic_cfg = base_config.cyclic_channel_pruning
     stage_name = "final" if is_final else f"cycle_{cycle_idx}_recovery"
@@ -445,6 +449,10 @@ def _run_recovery_pass(
 
     OmegaConf.update(cfg, "model.lambda_coef", 0.0, merge=False)
     OmegaConf.update(cfg, "training_arguments.adaptive_lambda.enabled", False, merge=False)
+    if search_handoff is not None:
+        receipt = {key: value for key, value in search_handoff.items()
+                   if key != "held_adaptive_lambda_state"}
+        OmegaConf.update(cfg, "training_arguments.search_handoff", receipt, force_add=True)
     recovery_bn_cfg = getattr(cyclic_cfg, "recovery_batchnorm_recalibration", None)
     if recovery_bn_cfg is not None:
         OmegaConf.update(
@@ -467,7 +475,7 @@ def _run_recovery_pass(
     )
     _set_run_name(cfg, f"{base_name}_{stage_name}")
 
-    if hasattr(cfg, "mlflow"):
+    if hasattr(cfg, "mlflow") and not _mobile_weight_handoff_enabled(base_config):
         OmegaConf.update(cfg, "mlflow.enabled", True, merge=False)
 
     if model_initializer is None:
@@ -502,6 +510,13 @@ def _weight_handoff_config(config: DictConfig) -> DictConfig | None:
     if handoff_cfg is None or not bool(getattr(handoff_cfg, "enabled", False)):
         return None
     return handoff_cfg
+
+
+def _mobile_weight_handoff_enabled(config: DictConfig) -> bool:
+    target = str(OmegaConf.select(config, "model.backbone._target_") or "")
+    return _weight_handoff_config(config) is not None and target.rsplit(".", 1)[-1] in {
+        "MobileNetV2", "MobileNetV2TinyImageNet200",
+    }
 
 
 def _handoff_checkpoint_name(config: DictConfig) -> str:
@@ -585,11 +600,14 @@ def _initial_checkpoint_initializer(checkpoint_path: Path) -> Callable[[Any], No
 def _search_to_structural_initializer(
     search_config: DictConfig,
     search_checkpoint: Path,
+    *,
+    source_model: Any | None = None,
 ) -> Callable[[Any], None]:
     from net_complexity.models.channel_pruning import transfer_gated_weights_to_structural
 
-    source_model = hydra_instantiate(search_config.model)
-    _load_checkpoint_strict(source_model, search_checkpoint)
+    if source_model is None:
+        source_model = hydra_instantiate(search_config.model)
+        _load_checkpoint_strict(source_model, search_checkpoint)
 
     def initialize(structural_model) -> None:
         transfer_gated_weights_to_structural(source_model, structural_model)
@@ -599,6 +617,58 @@ def _search_to_structural_initializer(
         )
 
     return initialize
+
+
+def _checkpoint_handoff(
+    search_config: DictConfig,
+    result: Mapping[str, Any],
+    checkpoint_path: Path,
+) -> tuple[dict[str, dict[int, float]], dict[str, Any], Callable[[Any], None]]:
+    """Bind mask observations and copied weights to one immutable checkpoint read."""
+    from net_complexity.models.feature_selection import get_gumbel_modules
+
+    payload = checkpoint_path.read_bytes()
+    checkpoint = torch.load(io.BytesIO(payload), map_location="cpu", weights_only=True)
+    if not isinstance(checkpoint, Mapping) or not isinstance(checkpoint.get("model_state_dict"), Mapping):
+        raise ValueError("Handoff checkpoint must contain a model_state_dict mapping.")
+    epoch = checkpoint.get("epoch")
+    if type(epoch) is not int or not 1 <= epoch <= int(search_config.training_arguments.num_epochs):
+        raise ValueError("Handoff checkpoint epoch is outside the search stage.")
+    if (
+        checkpoint_path.name == "best.pt" and result.get("best_epoch") is not None
+        and epoch != int(result["best_epoch"])
+    ):
+        raise ValueError("Handoff checkpoint disagrees with the validation-selected epoch.")
+    metrics = checkpoint.get("metrics")
+    if not isinstance(metrics, Mapping):
+        raise ValueError("Handoff checkpoint must contain validation channel probabilities.")
+    channel_probs = _extract_channel_probs(metrics)
+    source_model = hydra_instantiate(search_config.model)
+    source_model.load_state_dict(checkpoint["model_state_dict"], strict=True)
+    source_gates = get_gumbel_modules(source_model)
+    if not source_gates or channel_probs.keys() != source_gates.keys():
+        raise ValueError("Handoff checkpoint must contain all validation channel probabilities.")
+    for name, gate in source_gates.items():
+        probabilities = channel_probs[name]
+        if set(probabilities) != set(range(gate.logits.shape[0])) or any(
+            not math.isfinite(value) or not 0 <= value <= 1 for value in probabilities.values()
+        ):
+            raise ValueError(f"Incomplete/invalid checkpoint channel probabilities for {name}.")
+    extra = checkpoint.get("extra_state", {})
+    if not isinstance(extra, Mapping):
+        raise ValueError("Handoff checkpoint extra_state must be a mapping.")
+    selection = {
+        "checkpoint": str(checkpoint_path.resolve()),
+        "checkpoint_sha256": hashlib.sha256(payload).hexdigest(),
+        "epoch": epoch,
+        "mask_source": "checkpoint.metrics",
+        "weights_source": "checkpoint.model_state_dict",
+        "held_adaptive_lambda_state": deepcopy(extra.get("adaptive_lambda_state")),
+    }
+    initializer = _search_to_structural_initializer(
+        search_config, checkpoint_path, source_model=source_model,
+    )
+    return channel_probs, selection, initializer
 
 
 def _structural_model_from_checkpoint(
@@ -668,6 +738,36 @@ def run_cyclic_channel_pruning_training(
         from .pruning_audit import run_fixed_pruning_pilot
         return run_fixed_pruning_pilot(config, output_root)
     max_cycles = int(cyclic_cfg.max_cycles)
+    handoff_enabled = _weight_handoff_config(config) is not None
+    mobile_handoff = _mobile_weight_handoff_enabled(config)
+    selection_source = str(getattr(
+        cyclic_cfg, "channel_selection",
+        "handoff_checkpoint" if mobile_handoff else "last_valid_metrics",
+    ))
+    if selection_source not in {"last_valid_metrics", "handoff_checkpoint"}:
+        raise ValueError("channel_selection must be last_valid_metrics or handoff_checkpoint.")
+    if selection_source == "handoff_checkpoint" and not handoff_enabled:
+        raise ValueError("Checkpoint channel selection requires weight_handoff.enabled=true.")
+    if mobile_handoff:
+        if max_cycles != 1:
+            raise ValueError("MobileNet weight handoff supports one search-to-recovery pass only (max_cycles=1).")
+        if selection_source != "handoff_checkpoint":
+            raise ValueError("MobileNet handoff requires mask and weights from the same handoff_checkpoint.")
+        if not bool(OmegaConf.select(config, "training_arguments.adaptive_lambda.enabled")):
+            raise ValueError("MobileNet handoff search requires adaptive lambda.")
+        if float(OmegaConf.select(config, "model.criterion.label_smoothing") or 0.0) != 0.0:
+            raise ValueError("MobileNet handoff requires label_smoothing=0.")
+        search_epochs = getattr(cyclic_cfg, "gumbel_epochs", None)
+        if search_epochs is None:
+            search_epochs = config.training_arguments.num_epochs
+        recovery_epochs = getattr(cyclic_cfg, "final_epochs", None)
+        if recovery_epochs is None:
+            recovery_epochs = getattr(cyclic_cfg, "recovery_epochs", None)
+        if recovery_epochs is None:
+            recovery_epochs = config.training_arguments.num_epochs
+        search_epochs, recovery_epochs = int(search_epochs), int(recovery_epochs)
+        if search_epochs <= 0 or recovery_epochs <= 0 or search_epochs + recovery_epochs > 150:
+            raise ValueError("MobileNet search and recovery require positive epochs within a total budget of 150.")
     stop_on_convergence = bool(
         getattr(cyclic_cfg, "stop_on_convergence", True)
     )
@@ -691,7 +791,7 @@ def run_cyclic_channel_pruning_training(
     disabled_channels: dict[str, list[int]] = _read_initial_disabled_channels(config)
     cycle_results: list[dict[str, Any]] = []
     recovery_results: list[dict[str, Any]] = []
-    handoff_enabled = _weight_handoff_config(config) is not None
+    search_selections: list[dict[str, Any]] = []
     checkpoint_name = _handoff_checkpoint_name(config)
     initial_checkpoint = _resolve_initial_checkpoint(config)
     previous_search_checkpoint: Path | None = None
@@ -714,6 +814,10 @@ def run_cyclic_channel_pruning_training(
         print(_banner)
 
         cycle_cfg = _build_search_cycle_config(config, cycle, disabled_channels, output_root)
+        if mobile_handoff:
+            # Official test evaluation belongs to the selected compact recovery
+            # deployment. Search and checkpoint/mask selection use validation.
+            OmegaConf.update(cycle_cfg, "training_arguments.evaluate_test", False, force_add=True)
         search_initializer = None
         if handoff_enabled:
             if previous_search_checkpoint is not None and previous_recovery_checkpoint is not None:
@@ -741,8 +845,15 @@ def run_cyclic_channel_pruning_training(
             else None
         )
 
-        valid_metrics = result.get("last_valid_metrics", {})
-        channel_probs = _extract_channel_probs(valid_metrics)
+        checkpoint_initializer = None
+        selection = None
+        if selection_source == "handoff_checkpoint":
+            channel_probs, selection, checkpoint_initializer = _checkpoint_handoff(
+                cycle_cfg, result, search_checkpoint,
+            )
+        else:
+            valid_metrics = result.get("last_valid_metrics", {})
+            channel_probs = _extract_channel_probs(valid_metrics)
 
         if drop_mode == "threshold":
             new_drop = _channels_to_drop(channel_probs, threshold, disabled_channels)
@@ -784,6 +895,10 @@ def run_cyclic_channel_pruning_training(
             print(f"Cycle {cycle + 1} | dropping {num_new} channel(s) across {len(new_drop)} block(s).")
             disabled_channels = _merge_disabled_channels(disabled_channels, new_drop)
 
+        if selection is not None:
+            selection["pruning_mask"] = deepcopy(disabled_channels)
+            search_selections.append(selection)
+
         is_final_recovery = (
             converged and stop_on_convergence
         ) or cycle == max_cycles - 1
@@ -793,7 +908,7 @@ def run_cyclic_channel_pruning_training(
             f" | disabled_channels={total_disabled}"
             f"{' | final' if is_final_recovery else ''}"
         )
-        recovery_initializer = (
+        recovery_initializer = checkpoint_initializer or (
             _search_to_structural_initializer(cycle_cfg, search_checkpoint)
             if search_checkpoint is not None
             else None
@@ -806,8 +921,11 @@ def run_cyclic_channel_pruning_training(
             is_final=is_final_recovery,
             progress_context=progress_context,
             model_initializer=recovery_initializer,
+            search_handoff=selection,
         )
         recovery_results.append(recovery_result)
+        if selection is not None:
+            recovery_result["search_handoff"] = deepcopy(selection)
         if handoff_enabled:
             previous_search_checkpoint = search_checkpoint
             previous_recovery_checkpoint = _result_checkpoint_path(
@@ -849,6 +967,8 @@ def run_cyclic_channel_pruning_training(
         "stop_on_convergence": stop_on_convergence,
         "final_disabled_channels": disabled_channels,
         "cycle_results": cycle_results,
+        "channel_selection": selection_source,
+        "search_selections": search_selections,
         "recovery_results": recovery_results,
         "final_result": final_result,
         "weight_handoff": {
@@ -880,7 +1000,7 @@ def run_cyclic_channel_pruning_training(
     }
     output_root.mkdir(parents=True, exist_ok=True)
     (output_root / "cyclic_summary.json").write_text(
-        json.dumps(cyclic_result, indent=2, ensure_ascii=False, default=str),
+        json.dumps(cyclic_result, indent=2, ensure_ascii=False, default=str) + "\n",
         encoding="utf-8",
     )
     return cyclic_result

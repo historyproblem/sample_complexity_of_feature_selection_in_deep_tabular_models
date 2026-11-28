@@ -1,0 +1,64 @@
+# @package _global_
+# One search and one physical recovery; no recovery-to-search transfer.
+defaults:
+  - /experiment/ablation_mobilenetv2_tinyimagenet200_pretrained/ours_iterative_channels/mobilenetv2_tinyimagenet200
+  - _self_
+
+seed: 42
+
+model:
+  entropy_regularization: disabled
+  entropy_regularization_coef: 0.0
+  criterion:
+    label_smoothing: 0.0
+  backbone:
+    block:
+      gate_internal_width: true
+      train_gate_mode: gumbel_hard
+      eval_gate_mode: deterministic_hard
+      gate_threshold: 0.5
+
+dataloaders:
+  num_workers: 0
+  loader_seed: 42
+
+training_arguments:
+  num_epochs: 30
+  evaluate_test: true
+  adaptive_lambda:
+    enabled: true
+    warmup_epochs: 10
+    log_step_init: auto
+    auto_log_step_epoch_fraction: 1.0
+    adaptive_log_step_enabled: false
+    soft_drop: 0.06
+    hard_drop: 0.10
+    # Required at runtime; an absent/incomplete reference fails before training.
+    baseline_history_dir: null
+    allow_baseline_generation: false
+
+scheduler:
+  T_max: 30
+
+cyclic_channel_pruning:
+  max_cycles: 1
+  gumbel_epochs: 30
+  recovery_epochs: 15
+  final_epochs: 15
+  g_prob_threshold: 0.9
+  threshold_max_param_fraction: null
+  channel_selection: handoff_checkpoint
+  weight_handoff:
+    enabled: true
+    checkpoint_name: best.pt
+    initial_checkpoint: null
+    initial_run_dir: null
+  recovery_batchnorm_recalibration:
+    enabled: false
+    num_batches: 200
+
+mlflow:
+  run_name: mobilenetv2_single_pass_weight_handoff
+run_history:
+  root_dir: outputs/runs/mobilenetv2_single_pass_weight_handoff
+  run_name: mobilenetv2_single_pass_weight_handoff

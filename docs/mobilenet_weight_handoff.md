@@ -1,10 +1,69 @@
-# MobileNet weight handoff: recovery BatchNorm ablation
+# MobileNetV2 single-pass weight handoff
 
-The handoff implementation is being developed on `feature/mobilenet-weight-handoff`.
-Transfer directions and checkpoint selection are still under discussion.
+`feature/mobilenet-weight-handoff` supports one gated search followed by one
+physically compact recovery. Only search-to-recovery transfer is implemented;
+MobileNet recovery-to-search is not supported. Existing ResNet cyclic behavior
+is preserved.
 
-The pre-recovery BatchNorm pass is independently configurable in the native and
-pretrained MobileNet `ours_iterative_channels` experiment recipes:
+## One checkpoint for the mask and weights
+
+Enable `cyclic_channel_pruning.weight_handoff.enabled` with `max_cycles: 1`.
+MobileNet then requires `channel_selection: handoff_checkpoint`; this is also
+the default selection source for MobileNet when handoff is enabled.
+
+`weight_handoff.checkpoint_name` chooses the search checkpoint. `best.pt` uses
+the search run's validation monitor; `last.pt` selects the last saved epoch.
+The checkpoint is read once: its validation channel probabilities define the
+mask and its model state initializes recovery. The initializer retains that
+same loaded state even if the file path is replaced later. Missing/incomplete
+probabilities, a wrong epoch, incompatible model tensors or invalid original
+channel coordinates fail before recovery training.
+
+The structural threshold and one-survivor floor retain their existing behavior.
+The forward/evaluation gate threshold remains a separate setting.
+
+Transfer copies trained expand/depthwise/project tensors, all BatchNorm
+parameters and running buffers, the stem/final convolution and classifier.
+Depthwise groups and project input channels use the same original hidden
+channel coordinates. The compact model contains no gates. Pretrained parameter
+names are preserved so a fresh optimizer keeps the configured feature/head LR
+split. AdamW moments and scheduler state are not loaded from search.
+
+## Reference profile and configuration preview
+
+`experiment=mobilenetv2_single_pass_weight_handoff` provides the existing
+pretrained MobileNet recipe with a single 30-epoch search and 15-epoch recovery.
+It uses internal/output gates, structural threshold 0.9, forward threshold 0.5,
+LS0, adaptive lambda with automatic step, no entropy regularization and a
+6/10 percentage-point accuracy band. It is a reference recipe, not the earlier
+ten-run hyperparameter grid. Method hyperparameters remain configurable. Automatic step sizing uses the full
+30-epoch search horizon (`auto_log_step_epoch_fraction: 1.0`), leaving 20 updates
+after warmup10. Other recipes retain their existing default horizon.
+
+Supply a directory containing an existing matching dense-validation
+`history.csv` covering search epochs 1-30. Missing or incomplete reference data
+fails before training; this profile does not train a new dense reference.
+
+Preview from the repository root without loading data or starting training:
+
+```bash
+.venv/bin/python src/net_complexity/cli/cyclic_train.py \
+  --config-name cyclic_channel_train \
+  experiment=mobilenetv2_single_pass_weight_handoff \
+  training_arguments.adaptive_lambda.baseline_history_dir=/path/to/existing/reference \
+  --cfg job --resolve
+```
+
+Remove `--cfg job --resolve` to execute with the prepared TinyImageNet data,
+pretrained cache and validation reference. Set `mlflow.enabled=false` to run
+without MLflow; the MobileNet handoff honors this setting in recovery as well.
+The driver rejects multiple MobileNet cycles, disabled adaptive search,
+nonzero label smoothing, nonpositive phases and paths exceeding 150 total
+training epochs. The provided profile uses 45 epochs per model.
+
+## Recovery BatchNorm ablation
+
+The native and pretrained MobileNet channel recipes expose:
 
 ```yaml
 cyclic_channel_pruning:
@@ -13,39 +72,34 @@ cyclic_channel_pruning:
     num_batches: 200
 ```
 
-Set `enabled: true` to recalibrate before the first optimizer update of each
-structural recovery, after any model weight initializer. The pass uses only the
-training loader and changes BN running statistics and counters. Trainable
-parameters, optimizer state and training epoch/update counters are unchanged.
-Dropout and other non-BN modules stay in evaluation mode during this pass. BN
-momentum and model modes are restored afterwards, along with the local training
-RNG and DataLoader generator state.
+With `enabled: true`, the train-only pass runs after trained weights have been
+copied and before the first recovery optimizer update. It resets/rebuilds BN
+running statistics with cumulative averaging; trainable parameters, optimizer
+state and training epoch/update counters are unchanged. Non-BN modules remain
+in eval mode during calibration. Module modes, BN momentum and local training
+RNG/DataLoader-generator state are restored afterwards.
 
-With `enabled: false`, there is no additional pass; ordinary BN updates during
-recovery training still run. Search configuration is unaffected. No extra epochs
-or experiment runs are scheduled by this option.
+With `enabled: false`, no additional pass runs. Ordinary BN updates during
+recovery training continue. Search is unaffected. The older
+`training_arguments.batchnorm_recalibration` controls a separate post-training
+pass; the MobileNet reference profile disables it. Keep that legacy pass off
+for an isolated pre-recovery ablation. Exact epoch-resume with an enabled
+initial pass is rejected to avoid repeating calibration on saved state.
 
-Preview the ablation configuration without starting training:
+## Results and provenance
 
-```bash
-.venv/bin/python src/net_complexity/cli/cyclic_train.py \
-  --config-name cyclic_channel_train \
-  experiment=ablation_mobilenetv2_tinyimagenet200_pretrained/ours_iterative_channels/mobilenetv2_tinyimagenet200 \
-  cyclic_channel_pruning.recovery_batchnorm_recalibration.enabled=true \
-  cyclic_channel_pruning.recovery_batchnorm_recalibration.num_batches=200 \
-  --cfg job --resolve
-```
+Search constructs only train/validation loaders and performs no official-test
+evaluation. Recovery selects its best checkpoint on validation and evaluates
+that frozen compact deployment on the official test split without BN updates.
+Final quality is `final_result.test_metrics`; search validation and compact
+parameter counts are reported separately.
 
-The historical experiment recipe still needs the complete handoff and an
-appropriate training budget before it is used for a new experiment.
+`cyclic_summary.json` records the selected search epoch, checkpoint SHA256,
+mask and held adaptive-controller state in `search_selections`. Recovery
+`config_resolved.yaml` and summary runtime metadata carry the corresponding
+`search_handoff` receipt. Source controller state is held for provenance;
+ungated recovery does not regularize gates or run an adaptive controller.
 
-The driver forwards this option to
-`training_arguments.pre_training_batchnorm_recalibration` for recovery only.
-Its actual batch/example counts and `position: before_training` are saved under
-`pre_training_batchnorm_recalibration` in the run metadata and returned result.
-The older `training_arguments.batchnorm_recalibration` controls a separate
-post-training pass and retains its existing behavior. The MobileNet recipes
-disable that legacy pass; keep it disabled for an isolated pre-recovery ablation.
-
-Exact epoch-resume with an enabled pre-training pass is rejected so that
-resuming cannot silently repeat calibration over a saved training state.
+The optional calibration result records its actual batch/example counts and
+`position: before_training`. Search and recovery keep `best.pt` and `last.pt`;
+the handoff does not delete checkpoints.

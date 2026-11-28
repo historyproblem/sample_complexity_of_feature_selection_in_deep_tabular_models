@@ -517,11 +517,20 @@ def _ensure_adaptive_baseline_reference(
     progress_context: ProgressContext | None = None,
 ) -> BaselineAccuracyReference | None:
     baseline_root_dir = _resolve_baseline_history_root(config.training_arguments)
+    generation_allowed = bool(getattr(
+        getattr(config.training_arguments, "adaptive_lambda", None), "allow_baseline_generation", True,
+    ))
     if baseline_root_dir is None:
+        if _adaptive_lambda_enabled(config.training_arguments) and not generation_allowed:
+            raise ValueError("Set adaptive_lambda.baseline_history_dir to an existing validation reference.")
         return None
 
     baseline_reference = _load_baseline_accuracy_reference(baseline_root_dir)
     if baseline_reference is not None:
+        if not generation_allowed:
+            required_epochs = set(range(1, int(config.training_arguments.num_epochs) + 1))
+            if not required_epochs.issubset(baseline_reference.accuracy_by_epoch):
+                raise ValueError("Existing validation reference does not cover every search epoch.")
         print(
             "Adaptive lambda baseline"
             f" | loaded_from={baseline_reference.history_path}"
@@ -530,6 +539,10 @@ def _ensure_adaptive_baseline_reference(
         )
         return baseline_reference
 
+    if not generation_allowed:
+        raise FileNotFoundError(
+            f"Existing validation reference required; baseline generation is disabled: {baseline_root_dir}"
+        )
     baseline_root_dir.mkdir(parents=True, exist_ok=True)
     print(
         "Adaptive lambda baseline"
@@ -1513,13 +1526,18 @@ def _resolve_adaptive_lambda_log_step_init(
             f"< {AUTO_LOG_STEP_TARGET_LAMBDA:g}."
         )
 
-    target_epoch = float(num_epochs) * AUTO_LOG_STEP_EPOCH_FRACTION
+    epoch_fraction = float(getattr(
+        adaptive_cfg, "auto_log_step_epoch_fraction", AUTO_LOG_STEP_EPOCH_FRACTION,
+    ))
+    if not math.isfinite(epoch_fraction) or not 0 < epoch_fraction <= 1:
+        raise ValueError("adaptive_lambda.auto_log_step_epoch_fraction must be in (0, 1].")
+    target_epoch = float(num_epochs) * epoch_fraction
     update_window = target_epoch - float(warmup_epochs)
     update_slots = math.floor(update_window / float(update_every_epochs))
     if update_slots <= 0:
         raise ValueError(
             "adaptive_lambda.log_step_init=auto requires at least one lambda update "
-            "within the first third of training."
+            "within the configured automatic-step horizon."
         )
 
     return math.log(AUTO_LOG_STEP_TARGET_LAMBDA / initial_lambda_coef) / float(update_slots)
@@ -2765,6 +2783,9 @@ def run_training(
         "trainable": int(trainable_params),
     }
     runtime_snapshot["model_initializer_applied"] = model_initializer is not None
+    search_handoff = OmegaConf.select(config, "training_arguments.search_handoff")
+    if search_handoff is not None:
+        runtime_snapshot["search_handoff"] = OmegaConf.to_container(search_handoff, resolve=True)
     runtime_snapshot["optimizer_initializer_applied"] = optimizer_initializer is not None
     if optimizer_initialization is not None:
         runtime_snapshot["optimizer_initialization"] = optimizer_initialization

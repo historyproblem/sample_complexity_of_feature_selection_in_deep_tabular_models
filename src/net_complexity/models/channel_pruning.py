@@ -561,7 +561,7 @@ def build_structurally_pruned_model_from_config(
 
 
 # ---------------------------------------------------------------------------
-# Weight handoff for Bottleneck channel pruning.
+# Weight handoff for structural channel pruning.
 # ---------------------------------------------------------------------------
 
 def _unwrap_backbone(model: nn.Module) -> nn.Module:
@@ -794,11 +794,87 @@ def build_gated_to_structural_parameter_mappings(
 
 
 @torch.no_grad()
+def transfer_mobilenet_weights_to_structural(
+    gated_model: nn.Module,
+    structural_model: nn.Module,
+) -> None:
+    """Copy trained MobileNet survivors, BN buffers and classifier to recovery.
+
+    Only the search-to-recovery direction is supported. Original hidden-channel
+    coordinates jointly select expand outputs, depthwise groups and project
+    inputs; residual output coordinates independently select project/BN rows.
+    """
+    from .mobilenet_v2 import InvertedResidual, MobileNetV2
+    from .pruned_mobilenet_v2 import PrunedGumbelInvertedResidual, PrunedMobileNetV2
+
+    source = _unwrap_backbone(gated_model)
+    target = _unwrap_backbone(structural_model)
+    if (
+        not isinstance(source, MobileNetV2)
+        or isinstance(source, PrunedMobileNetV2)
+        or not isinstance(target, PrunedMobileNetV2)
+    ):
+        raise TypeError("MobileNet handoff requires a full-width MobileNetV2 and PrunedMobileNetV2.")
+    if len(source.features) != len(target.features):
+        raise ValueError("Source and target MobileNet topologies differ.")
+    if source.features[0][0].stride != target.features[0][0].stride:
+        raise ValueError("Source and target MobileNet stem strides differ.")
+
+    # Validate the whole copy plan before changing any target tensor. Structural
+    # index/scatter buffers belong to the target topology and are never loaded
+    # from the full-width source.
+    copies = []
+    for index, target_block in enumerate(target.features):
+        source_block = source.features[index]
+        if isinstance(target_block, PrunedGumbelInvertedResidual):
+            if not isinstance(source_block, InvertedResidual):
+                raise TypeError(f"Expected a MobileNet inverted residual at features.{index}.")
+            topology = ("inp", "oup", "hidden_dim", "stride", "has_expand", "use_res_connect")
+            if any(getattr(source_block, key) != getattr(target_block, key) for key in topology):
+                raise ValueError(f"MobileNet topology differs at features.{index}.")
+            for indices, width in (
+                (target_block.active_indices, source_block.oup),
+                (target_block.mid_active_indices, source_block.hidden_dim),
+            ):
+                if (
+                    indices.ndim != 1 or indices.dtype != torch.long or not indices.numel()
+                    or indices.unique().numel() != indices.numel()
+                    or bool(((indices < 0) | (indices >= width)).any())
+                ):
+                    raise ValueError(f"Invalid original channel coordinates at features.{index}.")
+            full_state = {
+                "branch." + key: value for key, value in source_block.branch.state_dict().items()
+            }
+            narrowed = target_block.narrow_full_width_state(full_state)
+            state = {key.removeprefix("branch."): value for key, value in narrowed.items()}
+            copies.append((target_block.branch, state, f"features.{index}.branch"))
+        else:
+            copies.append((target_block, source_block.state_dict(), f"features.{index}"))
+    copies.append((target.classifier, source.classifier.state_dict(), "classifier"))
+    for module, state, name in copies:
+        expected = module.state_dict()
+        if expected.keys() != state.keys() or any(
+            expected[key].shape != state[key].shape for key in expected
+        ):
+            raise ValueError(f"MobileNet tensor topology differs at {name}.")
+    for module, state, _ in copies:
+        module.load_state_dict(state, strict=True)
+
+    # A fresh optimizer must retain the existing pretrained/head LR grouping;
+    # copying weights must not silently move surviving features to the head LR.
+    target_names = set(dict(target.named_parameters()))
+    target.pretrained_parameter_names = frozenset(
+        name for name in source.pretrained_parameter_names if name in target_names
+    )
+    target.pretrained_weights = source.pretrained_weights
+
+
+@torch.no_grad()
 def transfer_gated_weights_to_structural(
     gated_model: nn.Module,
     structural_model: nn.Module,
 ) -> None:
-    """Slice a full gated Bottleneck ResNet into its structural counterpart.
+    """Slice a full gated model into its structural counterpart.
 
     The structural model owns the cumulative active-index buffers. They use
     coordinates of the original full-width block, so they can directly select
@@ -809,6 +885,12 @@ def transfer_gated_weights_to_structural(
 
     source_backbone = _unwrap_backbone(gated_model)
     target_backbone = _unwrap_backbone(structural_model)
+    from .mobilenet_v2 import MobileNetV2
+    from .pruned_mobilenet_v2 import PrunedMobileNetV2
+
+    if isinstance(source_backbone, MobileNetV2) or isinstance(target_backbone, PrunedMobileNetV2):
+        transfer_mobilenet_weights_to_structural(gated_model, structural_model)
+        return
     source_blocks = _bottleneck_blocks(source_backbone)
     target_blocks = _bottleneck_blocks(target_backbone)
     _validate_bottleneck_pair(source_blocks, target_blocks)

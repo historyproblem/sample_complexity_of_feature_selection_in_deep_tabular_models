@@ -147,12 +147,12 @@ class PrunedGumbelInvertedResidual(InvertedResidual):
             module_name = key.rsplit(".", 1)[0]
             if tensor.dim() > 0:
                 if module_name.startswith(("branch.expand.", "branch.depthwise.")):
-                    tensor = tensor.index_select(0, self.mid_active_indices)
+                    tensor = tensor.index_select(0, self.mid_active_indices.to(tensor.device))
                 elif module_name == "branch.project":
-                    tensor = tensor.index_select(0, self.active_indices)
-                    tensor = tensor.index_select(1, self.mid_active_indices)
+                    tensor = tensor.index_select(0, self.active_indices.to(tensor.device))
+                    tensor = tensor.index_select(1, self.mid_active_indices.to(tensor.device))
                 elif module_name == "branch.project_bn":
-                    tensor = tensor.index_select(0, self.active_indices)
+                    tensor = tensor.index_select(0, self.active_indices.to(tensor.device))
             narrowed[key] = tensor
         return narrowed
 

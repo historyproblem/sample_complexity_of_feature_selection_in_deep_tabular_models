@@ -276,8 +276,6 @@ class ClassicCVDataloaders(Dataloaders):
 
         normalized_taskname = _normalize_taskname(taskname)
         if normalized_taskname in {"TINYIMAGENET200", "TINYIMAGENET"}:
-            if not include_test:
-                raise ValueError("include_test=False is currently supported for classic CV only.")
             self._init_tinyimagenet200(
                 path_to_data=path_to_data,
                 batch_size=batch_size,
@@ -288,6 +286,8 @@ class ClassicCVDataloaders(Dataloaders):
                 seed=seed,
                 num_classes=num_classes,
                 image_size=64 if image_size is None else image_size,
+                include_test=include_test,
+                loader_seed=loader_seed,
                 resize=resize,
                 center_crop=center_crop,
                 train_transform=train_transform,
@@ -391,6 +391,8 @@ class ClassicCVDataloaders(Dataloaders):
         seed: int,
         num_classes: int | None,
         image_size: int,
+        include_test: bool = True,
+        loader_seed: int | None = None,
         resize: int | list[int] | None = None,
         center_crop: int | list[int] | None = None,
         train_transform=None,
@@ -401,7 +403,9 @@ class ClassicCVDataloaders(Dataloaders):
         train_root = tiny_root / "train"
         val_images_root = tiny_root / "val" / "images"
         val_annotations_path = tiny_root / "val" / "val_annotations.txt"
-        required_paths = [wnids_path, train_root, val_images_root, val_annotations_path]
+        required_paths = [wnids_path, train_root]
+        if include_test:
+            required_paths.extend([val_images_root, val_annotations_path])
         missing_paths = [path for path in required_paths if not path.exists()]
         if missing_paths:
             missing = ", ".join(str(path) for path in missing_paths)
@@ -443,7 +447,7 @@ class ClassicCVDataloaders(Dataloaders):
             val_images_root=val_images_root,
             val_annotations_path=val_annotations_path,
             class_to_idx=class_to_idx,
-        )
+        ) if include_test else []
 
         train_dataset = TinyImageNetDataset(
             train_samples,
@@ -459,7 +463,7 @@ class ClassicCVDataloaders(Dataloaders):
             test_samples,
             transform=resolved_eval_transform,
             class_to_idx=class_to_idx,
-        )
+        ) if include_test else None
 
         self.train_dataloader = DataLoader(
             dataset=train_dataset,
@@ -468,6 +472,8 @@ class ClassicCVDataloaders(Dataloaders):
             num_workers=num_workers,
             pin_memory=pin_memory,
             drop_last=True,
+            generator=(torch.Generator().manual_seed(loader_seed)
+                       if loader_seed is not None else None),
         )
         self.valid_dataloader = DataLoader(
             dataset=valid_dataset,
@@ -484,7 +490,7 @@ class ClassicCVDataloaders(Dataloaders):
             num_workers=num_workers,
             pin_memory=pin_memory,
             drop_last=False,
-        )
+        ) if include_test else None
 
     @staticmethod
     def _build_tinyimagenet_train_valid_samples(
