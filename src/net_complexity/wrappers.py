@@ -44,11 +44,31 @@ from .models.feature_selection import (
     replace_layers_by_regex,
 )
 from .models.aig import AIGBlockGate
+from .models.autopruner import AutoPrunerWrapper
+from .models.autopruner_mobilenet_v2 import AutoPrunerMobileNetV2
+from .models.stochastic_depth import (
+    HuangStochasticDepthInvertedResidual,
+    StochasticDepthMobileNetV2,
+)
 from .models.efficientnet_v2_aig import AIGEfficientNetV2, AIGEfficientNetV2M, AIGEfficientNetV2S
+from .models.mobilenet_v2 import (
+    AIGInvertedResidual,
+    InvertedResidual,
+    MaskedGumbelInvertedResidual,
+    MobileNetV2,
+    MobileNetV2TinyImageNet200,
+    PrunedInvertedResidual,
+    SkippedInvertedResidual,
+)
+from .models.pruned_mobilenet_v2 import PrunedGumbelInvertedResidual, PrunedMobileNetV2
 from .models.layer_skipping import apply_layer_skipping, apply_layer_skipping_from_config
 from .models.pruned_resnet import CIFARPrunedGumbelBasicBlock, PrunedCIFARResNet
 
 __all__ = [
+    "HuangStochasticDepthInvertedResidual",
+    "StochasticDepthMobileNetV2",
+    "AutoPrunerWrapper",
+    "AutoPrunerMobileNetV2",
     "AIGRegularizationLoss",
     "AIGTargetRateLoss",
     "apply_paper_style_conv_init",
@@ -64,6 +84,15 @@ __all__ = [
     "AIGEfficientNetV2",
     "AIGEfficientNetV2M",
     "AIGEfficientNetV2S",
+    "AIGInvertedResidual",
+    "InvertedResidual",
+    "MaskedGumbelInvertedResidual",
+    "MobileNetV2",
+    "MobileNetV2TinyImageNet200",
+    "PrunedGumbelInvertedResidual",
+    "PrunedInvertedResidual",
+    "PrunedMobileNetV2",
+    "SkippedInvertedResidual",
     "CIFARPrunedGumbelBasicBlock",
     "CIFARGumbelBasicBlock",
     "CIFARMaskedGumbelBasicBlock",

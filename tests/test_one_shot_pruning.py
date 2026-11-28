@@ -198,7 +198,12 @@ def test_one_shared_search_feeds_export_and_both_branches_with_distinct_compute_
     selected_payload = torch.load(selected_file, map_location="cpu", weights_only=True)
     assert hashlib.sha256(selected_file.read_bytes()).hexdigest() == selection["selected_checkpoint_hash"]
     assert state_hash(selected_payload["model_state_dict"]) == selection["selected_model_state_hash"]
-    assert selected_payload["epoch_event"]["alpha_next"] > selected_payload["epoch_event"]["alpha_used"]
+    feedback = selected_payload["epoch_event"]
+    assert feedback["alpha_next"] >= feedback["alpha_used"]
+    if feedback["alpha_next"] == feedback["alpha_used"]:
+        assert feedback["alpha_next"] == pytest.approx(
+            cfg.training_arguments.adaptive_lambda.alpha_max
+        )
     assert selection["mask_hash"] == mask_hash(selection["pruning_mask"])
     assert sum(map(len, selection["pruning_mask"].values())) == (2 if learned_closed else 0)
     selected_steps = {
