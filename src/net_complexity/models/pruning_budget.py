@@ -7,6 +7,7 @@ from copy import deepcopy
 
 import torch
 
+from .channel_routers import RoutedChannelGate, RoutedResNet
 from .feature_selection import MaskedGumbelBottleneckLayer, MaskedGumbelLayer
 
 BOUNDARIES = {"gumbel_layer": 2, "mid1_gumbel_layer": 0, "mid2_gumbel_layer": 1}
@@ -73,6 +74,10 @@ def select_learned_closed(model, previous, min_keep_ratio=0.0, *, dependency_gro
     """
     validate_mask(model, previous, min_keep_ratio=min_keep_ratio)
     available = gates(model)
+    backbone = getattr(model, "backbone", model)
+    routed = isinstance(backbone, RoutedResNet)
+    if routed and int(backbone.calibration_examples) < 1:
+        raise ValueError("Routed pruning requires recorded validation gate frequencies")
     records, eligible, runtime_blocked = {}, set(), []
     for name, gate in available.items():
         survivor = gate.get_permanent_survivor_mask()
@@ -81,17 +86,26 @@ def select_learned_closed(model, previous, min_keep_ratio=0.0, *, dependency_gro
             raise ValueError(f"Checkpoint permanent mask differs from supplied previous mask at {name}")
         if gate.initial_channels != gate.logits.shape[0]:
             raise ValueError("Learned-closed selection requires the original-coordinate carrier")
-        raw, effective = gate.get_raw_selection_probs(), gate.get_effective_selection_probs()
+        if isinstance(gate, RoutedChannelGate):
+            raw = effective = gate.validation_mean_probability
+            frequency = gate.validation_open_rate
+            if not torch.isfinite(frequency).all():
+                raise FloatingPointError(f"Non-finite validation open frequency in {name}")
+            raw_open = eval_open = frequency > gate.min_open_frequency
+        else:
+            raw, effective = gate.get_raw_selection_probs(), gate.get_effective_selection_probs()
+            raw_open = gate.get_hard_gate_decisions(raw=True, apply_permanent_mask=False)
+            eval_open = gate.get_hard_gate_decisions(apply_permanent_mask=False)
         if not bool(torch.isfinite(raw).all() and torch.isfinite(effective).all()):
             raise FloatingPointError(f"Non-finite checkpoint probabilities in {name}")
-        raw_open = gate.get_hard_gate_decisions(raw=True, apply_permanent_mask=False)
-        eval_open = gate.get_hard_gate_decisions(apply_permanent_mask=False)
         for index in survivor.nonzero().flatten().tolist():
             key = (name, index)
             records[key] = {"gate": name, "original_id": index,
                             "raw_probability": float(raw[index].item()),
                             "effective_probability": float(effective[index].item()),
                             "threshold": gate.gate_threshold}
+            if isinstance(gate, RoutedChannelGate):
+                records[key]["open_frequency"] = float(frequency[index])
             if not bool(raw_open[index]) and not bool(eval_open[index]):
                 eligible.add(key)
             elif not bool(raw_open[index]):
@@ -117,7 +131,9 @@ def select_learned_closed(model, previous, min_keep_ratio=0.0, *, dependency_gro
     grouped = set().union(*components) if components else set()
     components.extend({key} for key in eligible - grouped)
     components = [group for group in components if group & eligible]
-    rank = lambda key: (records[key]["raw_probability"], key[0], key[1])
+    def rank(key):
+        row = records[key]
+        return row.get("open_frequency", row["raw_probability"]), row["raw_probability"], key
     components.sort(key=lambda group: min(rank(key) for key in group))
 
     costs = PhysicalBudget(model, previous)
@@ -164,6 +180,12 @@ def select_learned_closed(model, previous, min_keep_ratio=0.0, *, dependency_gro
         "learned_candidates_materialized": len(removed),
         "compression_achieved": costs.total() < before,
     }
+    if routed:
+        report.update(drop_mode="validation_open_frequency",
+                      calibration_epoch=int(backbone.calibration_epoch),
+                      calibration_examples=int(backbone.calibration_examples),
+                      calibration_batches=int(backbone.calibration_batch_count),
+                      min_open_frequency=next(iter(available.values())).min_open_frequency)
     return mask, report
 
 
@@ -172,6 +194,9 @@ class PhysicalBudget:
         validate_mask(model, mask)
         self.blocks = {}
         gate_params = {id(p) for gate in gates(model).values() for p in gate.parameters()}
+        backbone = getattr(model, "backbone", model)
+        if isinstance(backbone, RoutedResNet):
+            gate_params.update(id(p) for p in backbone.router_trunks.parameters())
         self.fixed = sum(p.numel() for p in model.parameters() if id(p) not in gate_params)
         for name, block in model.named_modules():
             if not isinstance(block, MaskedGumbelBottleneckLayer):

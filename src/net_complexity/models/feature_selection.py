@@ -856,6 +856,7 @@ class MaskedGumbelBottleneckLayer(Bottleneck):
         disabled_mid1_channels: list[int] | None = None,
         disabled_mid2_channels: list[int] | None = None,
         regularization_normalization: str = "enabled_channels",
+        internal_gate_factory=None,
     ):
         regularization_normalization = _normalize_channel_regularization(
             regularization_normalization
@@ -882,7 +883,8 @@ class MaskedGumbelBottleneckLayer(Bottleneck):
         self.mid1_gumbel_layer = None
         self.mid2_gumbel_layer = None
         if self.gate_internal_width:
-            self.mid1_gumbel_layer = MaskedGumbelLayer(
+            make_gate = internal_gate_factory or MaskedGumbelLayer
+            self.mid1_gumbel_layer = make_gate(
                 input_dim=out_channels,
                 temperature=temperature,
                 beta=beta,
@@ -895,7 +897,7 @@ class MaskedGumbelBottleneckLayer(Bottleneck):
                 disabled_channels=disabled_mid1_channels,
                 regularization_normalization=regularization_normalization,
             )
-            self.mid2_gumbel_layer = MaskedGumbelLayer(
+            self.mid2_gumbel_layer = make_gate(
                 input_dim=out_channels,
                 temperature=temperature,
                 beta=beta,
@@ -909,15 +911,15 @@ class MaskedGumbelBottleneckLayer(Bottleneck):
                 regularization_normalization=regularization_normalization,
             )
 
-    def forward(self, x):
+    def forward(self, x, *router_inputs):
         identity = x
 
         x = self.relu(self.batch_norm1(self.conv1(x)))
         if self.mid1_gumbel_layer is not None:
-            x = self.mid1_gumbel_layer(x)
+            x = self.mid1_gumbel_layer(x, *router_inputs[:1])
         x = self.relu(self.batch_norm2(self.conv2(x)))
         if self.mid2_gumbel_layer is not None:
-            x = self.mid2_gumbel_layer(x)
+            x = self.mid2_gumbel_layer(x, *router_inputs[1:])
         x = self.batch_norm3(self.conv3(x))
         x = self.gumbel_layer(x)
 
@@ -1668,8 +1670,13 @@ def ResNet50(
     stem_padding: int = 3,
     use_maxpool: bool = True,
     base_width: int = 64,
+    channel_router=None,
 ):
-    return ResNet(
+    network = ResNet
+    if channel_router is not None:
+        from .channel_routers import RoutedResNet
+        network = partial(RoutedResNet, **channel_router)
+    return network(
         resnet_block,
         [3, 4, 6, 3],
         num_classes,

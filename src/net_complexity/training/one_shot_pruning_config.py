@@ -317,6 +317,9 @@ def search_selection_bn_batches(config):
 
 def validate_search_handoff(config, source_config, selected_epoch):
     """Reject an old export whose selection policy or width floor differs."""
+    key = "model.backbone.channel_router"
+    _require(OmegaConf.select(config, key) == OmegaConf.select(source_config, key),
+             "reused search has a different channel router or calibration policy")
     for key in ("train_gate_mode", "eval_gate_mode", "beta", "temperature", "gate_threshold",
                 "gate_internal_width", "gate_output", "regularization_normalization"):
         field = "model.backbone.resnet_block." + key

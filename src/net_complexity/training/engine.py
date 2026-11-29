@@ -17,6 +17,7 @@ from typing import Any, Callable, Mapping, Optional
 from net_complexity.data.dataloaders import Dataloaders
 from net_complexity.metrics.base import BaseMetric, Multimetric
 from net_complexity.models.aig import AIGBlockGate
+from net_complexity.models.channel_routers import RoutedChannelGate, RoutedResNet, RouterUsage
 from net_complexity.models.feature_selection import get_AIG_modules, get_gumbel_modules, get_stg_modules
 from net_complexity.training.adaptive_lambda import (
     ACCURACY_METRIC_NAMES, AdaptiveLambdaController, AccuracyOnlyLambdaController,
@@ -175,7 +176,8 @@ def _iter_gate_parameter_specs(model: nn.Module) -> list[GateParameterSpec]:
         if parameter.requires_grad and parameter_id not in seen_parameter_ids:
             gate_specs.append(
                 GateParameterSpec(
-                    parameters=(parameter,),
+                    parameters=((parameter, module.head.weight) if isinstance(module, RoutedChannelGate)
+                                else (parameter,)),
                     num_gates=int(parameter.shape[0]),
                 )
             )
@@ -1589,15 +1591,21 @@ def evaluate(model: nn.Module,
              stage: str = "valid",
              epoch: int = 0,
              run_history: RunHistory | None = None,
-             progress_context: ProgressContext | None = None):
+             progress_context: ProgressContext | None = None,
+             collect_router_usage: bool = False):
     model.eval()
-
+    backbone = getattr(model, "backbone", None)
+    usage = RouterUsage(backbone) if collect_router_usage and isinstance(backbone, RoutedResNet) else None
     for X, y in dataloader:
         X, y = X.to(device), y.to(device)
         output = model(X, y)
         if not torch.isfinite(output.logits).all() or not torch.isfinite(output.loss).all():
             raise FloatingPointError("Non-finite validation output/loss.")
         metric.update(X, output, y, model)
+        if usage is not None and (backbone.calibration_batches is None or usage.batches < backbone.calibration_batches):
+            usage.observe(len(y))
+    if usage is not None:
+        usage.save_validation(epoch)
 
 
 def _resolve_gradient_group_key(parameter_name: str) -> str:
@@ -1899,6 +1907,7 @@ def train(model: nn.Module,
             epoch=epoch_num,
             run_history=run_history,
             progress_context=progress_context,
+            collect_router_usage=True,
         )
         valid_time = perf_counter() - valid_started_at
 

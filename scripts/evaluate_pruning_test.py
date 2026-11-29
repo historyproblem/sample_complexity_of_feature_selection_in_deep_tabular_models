@@ -274,7 +274,7 @@ def build_test_loader(data_dir, batch_size, num_workers, device, download=False)
 
 
 @torch.inference_mode()
-def evaluate_fixed(model, loader, device, *, job, expected_examples=10000):
+def evaluate_fixed(model, loader, device, *, job, expected_examples=10000, batch_observer=None):
     original_hash = state_hash(model.state_dict())
     model.to(device).eval()
     labels, predictions, probabilities, losses = [], [], [], []
@@ -283,6 +283,8 @@ def evaluate_fixed(model, loader, device, *, job, expected_examples=10000):
     for batch, (x, y) in enumerate(loader, 1):
         x, y = x.to(device), y.to(device)
         logits = model(x, y).logits
+        if batch_observer is not None:
+            batch_observer(len(y))
         require(logits.shape == (len(y), 10), f"{job}: invalid classifier output shape")
         if not torch.isfinite(logits).all():
             raise FloatingPointError(f"{job}: non-finite test logits")

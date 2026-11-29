@@ -1,0 +1,23 @@
+# @package _global_
+# Common recipe for all three router placements and the free-logit control.
+defaults:
+  - /experiment/pruning_v3/stochastic_st_inherited
+  - _self_
+
+model:
+  backbone:
+    channel_router:
+      scope: block  # runner compares mask, block and model
+      hidden: 16
+      calibration_batches: null  # all validation examples, including the partial last batch
+      min_open_frequency: 0.5
+
+training_arguments:
+  adaptive_lambda:
+    soft_drop: 0.00025
+    hard_drop: 0.0005
+
+# Conditional per-channel statistics for the chosen checkpoint go to
+# router_validation.json. The legacy history assumes one static logit pair.
+run_history:
+  log_channel_history: false

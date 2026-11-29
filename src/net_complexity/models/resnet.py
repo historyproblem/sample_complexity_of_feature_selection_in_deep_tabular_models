@@ -165,16 +165,17 @@ class ResNet(nn.Module):
         x = self.relu(self.batch_norm1(self.conv1(x)))
         x = self.stem_feature_selector(x)
         x = self.max_pool(x)
-
-        x = self.layer1(x)
-        x = self.layer2(x)
-        x = self.layer3(x)
-        x = self.layer4(x)
-
+        x = self.forward_stages(x)
         x = self.avgpool(x)
         x = x.reshape(x.shape[0], -1)
         x = self.fc(x)
         return x
+
+    def forward_stages(self, x):
+        x = self.layer1(x)
+        x = self.layer2(x)
+        x = self.layer3(x)
+        return self.layer4(x)
 
     def _make_layer(self, ResBlock, blocks, planes, stride=1):
         ii_downsample = None

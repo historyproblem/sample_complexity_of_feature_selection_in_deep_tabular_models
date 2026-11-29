@@ -19,6 +19,7 @@ from omegaconf import OmegaConf
 import torch
 
 from net_complexity.models.channel_pruning import build_structurally_pruned_model_from_config
+from net_complexity.models.channel_routers import RoutedChannelGate, RoutedResNet
 from net_complexity.models.feature_selection import (
     get_gate_normalization_metadata, validate_gate_normalization_metadata,
 )
@@ -100,7 +101,8 @@ def retained_learned_closed_channels(carrier, mask):
         {"boundary": name, "original_id": index}
         for name, gate in gates(carrier).items()
         for index, opened in enumerate(
-            gate.get_hard_gate_decisions(apply_permanent_mask=False).tolist()
+            (gate.validation_open_rate > gate.min_open_frequency if isinstance(gate, RoutedChannelGate)
+             else gate.get_hard_gate_decisions(apply_permanent_mask=False)).tolist()
         )
         if not opened and index not in disabled.get(name, set())
     ]
@@ -118,6 +120,8 @@ def evaluate_search_candidate(config, model, checkpoint, path, train_loader,
     if batches and getattr(train_loader, "persistent_workers", False):
         raise ValueError("Candidate BN calibration requires persistent_workers=False")
     before = state_hash(model.state_dict())
+    if isinstance(getattr(model, "backbone", None), RoutedResNet) and int(model.backbone.calibration_epoch) != checkpoint["epoch"]:
+        raise ValueError("Router validation statistics belong to a different search epoch")
     with isolated_diagnostic_rng(train_loader, valid_loader):
         mask, selector = select_learned_closed(
             model, {}, float(config.accuracy_guided.eligibility.min_keep_ratio),
@@ -357,7 +361,13 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
     if initial.get("trained_epochs") != 0 or initial.get("seed") != seed:
         raise ValueError("Search must start from the reference's matching zero-epoch initializer.")
     mismatch = carrier.load_state_dict(initial["model_state_dict"], strict=False)
-    if mismatch.unexpected_keys or any("gumbel_layer" not in key for key in mismatch.missing_keys):
+    allowed_router_keys = set()
+    if isinstance(carrier.backbone, RoutedResNet):
+        allowed_router_keys = {"backbone.router_trunks." + name for name in carrier.backbone.router_trunks.state_dict()}
+        allowed_router_keys.update({"backbone.calibration_epoch", "backbone.calibration_examples",
+                                    "backbone.calibration_batch_count"})
+    if mismatch.unexpected_keys or any("gumbel_layer" not in key and key not in allowed_router_keys
+                                       for key in mismatch.missing_keys):
         raise ValueError(f"Incompatible zero-epoch backbone initializer: {mismatch}")
     del initial
     normalization = get_gate_normalization_metadata(carrier)
@@ -865,6 +875,17 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
             _atomic_copy(selected["path"], output_root / "selected_checkpoint.pt")
             state["selection"] = selection
             write_json(output_root / "selection.json", selection)
+            if isinstance(selected_carrier.backbone, RoutedResNet):
+                backbone = selected_carrier.backbone
+                write_json(output_root / "router_validation.json", {
+                    **identity, "epoch": int(backbone.calibration_epoch), "split": "validation",
+                    "examples": int(backbone.calibration_examples), "batches": int(backbone.calibration_batch_count),
+                    "gates": {name: {"open_frequency": g.validation_open_rate.tolist(),
+                                     "mean_probability": g.validation_mean_probability.tolist(),
+                                     "activation_threshold": g.gate_threshold,
+                                     "min_open_frequency": g.min_open_frequency}
+                              for name, g in gates(selected_carrier).items()},
+                })
             progress_message("selection", f"selected {identity['selected_checkpoint_id']}; physical_parameters={selected['physical_cost']}")
             branch_models, initialization = build_planned_physical_branches(
                 config, selected_carrier, mask, identity, search_only=search_only,
@@ -943,7 +964,8 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
             except AssertionError as exc:
                 report.update(
                     raw_gated_equivalent_on_checked_batch=False,
-                    raw_gated_non_equivalence_reason="retained_learned_closed_channels_opened",
+                    raw_gated_non_equivalence_reason=("input_dependent_masks_replaced_by_fixed_mask"
+                        if isinstance(selected_carrier.backbone, RoutedResNet) else "retained_learned_closed_channels_opened"),
                     raw_gated_equivalence_error=str(exc),
                 )
             if (source_hash != state_hash(selected_carrier.state_dict())
