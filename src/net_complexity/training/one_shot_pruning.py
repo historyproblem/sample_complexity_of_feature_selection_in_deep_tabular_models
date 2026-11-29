@@ -35,6 +35,7 @@ from .one_shot_pruning_config import (
     HANDOFF_PROTOCOL,
     MAPPED_OPTIMIZER,
     RESUMED_SCHEDULER,
+    ROUTER_REEXPORT_POLICY,
     SEARCH_PROTOCOLS,
     resolved_branch_plan,
     search_selection_bn_batches,
@@ -106,6 +107,19 @@ def retained_learned_closed_channels(carrier, mask):
         )
         if not opened and index not in disabled.get(name, set())
     ]
+
+
+def reexport_router_mask(carrier, source_mask_hash, epoch, frequency, floor):
+    """Reapply the saved validation counts on a disposable search carrier."""
+    backbone = carrier.backbone
+    if not isinstance(backbone, RoutedResNet) or int(backbone.calibration_epoch) != epoch:
+        raise ValueError("Re-export requires routed validation statistics from the selected epoch")
+    original, _ = select_learned_closed(carrier, {}, floor)
+    if mask_hash(original) != source_mask_hash:
+        raise ValueError("Original cutoff no longer reproduces the source selection mask")
+    for gate in gates(carrier).values():
+        gate.min_open_frequency = frequency
+    return select_learned_closed(carrier, {}, floor)
 
 
 def evaluate_search_candidate(config, model, checkpoint, path, train_loader,
@@ -324,6 +338,9 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
                          resume_search_from=None, keep_epoch_checkpoints=True,
                          frozen_deployment_callback=None, bounded_checkpoints=False):
     """Execute one shared search/export and, unless requested otherwise, compact branches."""
+    reexport_cut = config.one_shot.get("router_reexport_min_open_frequency")
+    if reexport_cut is not None and (reuse_search_from is None or search_only):
+        raise ValueError("Router re-export requires an existing search checkpoint and a new recovery")
     if search_only and reuse_search_from is not None:
         raise ValueError("search_only and reuse_search_from are mutually exclusive")
     if bounded_checkpoints:
@@ -725,7 +742,12 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
                 if search_selection_bn_batches(config) and source_selection.get("selection_predictor") != "physical_after_train_bn_calibration":
                     raise ValueError("Reusable search lacks post-BN candidate selection evidence")
                 source_status = source_state.get("status")
-                if source_status not in {"search_only_completed", "no_feasible_search"}:
+                if reexport_cut is not None:
+                    original_recipe = OmegaConf.to_container(config, resolve=True)
+                    del original_recipe["one_shot"]["router_reexport_min_open_frequency"]
+                    if source_status != "completed" or original_recipe != OmegaConf.to_container(source_config, resolve=True):
+                        raise ValueError("Router re-export must use the completed source run's exact training recipe")
+                elif source_status not in {"search_only_completed", "no_feasible_search"}:
                     raise ValueError(
                         "Reusable search must have status=search_only_completed or no_feasible_search"
                     )
@@ -793,7 +815,22 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
                             selection_predictor=source_selection["selection_predictor"],
                             selection_bn_calibration=deepcopy(source_selection["selection_bn_calibration"]),
                         )
-                    selection_trace = deepcopy(source_selection["trace"])
+                    if reexport_cut is None:
+                        selection_trace = deepcopy(source_selection["trace"])
+                    else:
+                        # The epoch was already selected with the original cutoff.
+                        # Do not report the new mask as a winner of that window.
+                        selection_trace = {
+                            "policy": ROUTER_REEXPORT_POLICY,
+                            "source_policy": source_selection["policy"],
+                            "selected_epoch": selected["epoch"],
+                            "source_mask_hash": source_selection["mask_hash"],
+                            "source_frequency": source_config.model.backbone.channel_router.min_open_frequency,
+                            "source_parameters": selected["physical_cost"],
+                            "export_frequency": reexport_cut,
+                            "quality_threshold": source_selection["quality_threshold"],
+                            "reference_epoch": search_epochs,
+                        }
                     source_ledger = source_selection.get("search_ledger_consumed")
                     if not isinstance(source_ledger, dict):
                         raise ValueError("Reusable selection has no consumed search ledger")
@@ -815,6 +852,7 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
                     "training_epochs_reused": search_epochs,
                     "training_epochs_executed_by_this_command": 0,
                 }
+                del source_payload, source_state, source_selection
                 if reused_fallback:
                     state["reused_search"].update(
                         selection_recomputed_from_completed_trace=True,
@@ -829,6 +867,15 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
             if not start <= int(selected["epoch"]) <= end:
                 raise ValueError(f"Selected search checkpoint must be inside {start}-{end}")
             selected_carrier, checkpoint = load_model(selected["path"], carrier)
+            if reexport_cut is not None:
+                new_mask, measured = reexport_router_mask(
+                    selected_carrier, selection_trace["source_mask_hash"], selected["epoch"],
+                    reexport_cut, float(cfg.accuracy_guided.eligibility.min_keep_ratio),
+                )
+                selected.update(pruning_mask=new_mask, physical_cost=measured["params_after"],
+                                selector=measured, selection_predictor="fixed_mask_from_saved_validation_frequencies")
+                progress_message("export", f"Reused epoch {selected['epoch']}, frequency cutoff {reexport_cut:g}, "
+                                 f"{measured['params_after']:,} compact parameters")
             if "optimizer_state_dict" not in checkpoint:
                 raise ValueError("Selected search checkpoint has no optimizer_state_dict for handoff.")
             selected_optimizer = None

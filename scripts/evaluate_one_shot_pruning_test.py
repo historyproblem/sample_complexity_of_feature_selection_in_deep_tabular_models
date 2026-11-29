@@ -121,6 +121,14 @@ def ablation_expectations(config, selected, selection, identity):
     from net_complexity.training.pruning_ablations import build_ablation_branches
     carrier = instantiate(config.model).cpu()
     carrier.load_state_dict(selected["model_state_dict"], strict=True)
+    cut = config.one_shot.get("router_reexport_min_open_frequency")
+    if cut is not None:
+        from net_complexity.training.one_shot_pruning import reexport_router_mask
+        trace = selection["trace"]
+        require(trace["export_frequency"] == cut, "Stored router export frequency differs")
+        mask, _ = reexport_router_mask(carrier, trace["source_mask_hash"], selected["epoch"], cut,
+                                       config.accuracy_guided.eligibility.min_keep_ratio)
+        require(mask == selection["pruning_mask"], "Stored validation frequencies do not reproduce the export")
     return build_ablation_branches(
         config, carrier, selection["pruning_mask"],
         {**identity, "mask_hash": selection["mask_hash"]},
@@ -130,7 +138,7 @@ def ablation_expectations(config, selected, selection, identity):
 def prepare_branches(run_dir):
     """Validate finalized branches and their common frozen search selection."""
     from net_complexity.training.one_shot_pruning_config import (
-        ABLATION_PROTOCOL, resolved_branch_plan, validate_config,
+        ABLATION_PROTOCOL, ROUTER_REEXPORT_POLICY, resolved_branch_plan, validate_config,
     )
     from net_complexity.training.one_shot_pruning import physical_architecture_signature
     run_dir = Path(run_dir).resolve()
@@ -163,13 +171,13 @@ def prepare_branches(run_dir):
             "Missing shared selected checkpoint identity")
     require(all(selection.get(key) == value for key, value in identity.items()),
             "Selection record differs from the frozen shared checkpoint")
+    policies = ({ROUTER_REEXPORT_POLICY} if "router_reexport_min_open_frequency" in config.one_shot
+                else {"best_feasible_compact", "best_validation_last_epochs_fallback"})
     require(type(selection.get("selected_epoch")) is int
             and 1 <= selection["selected_epoch"] <= search_epochs
             and selection["selected_epoch"] == selected.get("epoch")
             and selection.get("reference_epoch") == search_epochs
-            and selection.get("policy") in {
-                "best_feasible_compact", "best_validation_last_epochs_fallback",
-            },
+            and selection.get("policy") in policies,
             "Invalid common search checkpoint selection policy/epoch/reference")
     require(type(selection.get("quality_threshold")) in (int, float)
             and math.isfinite(selection["quality_threshold"]), "Invalid frozen search quality threshold")

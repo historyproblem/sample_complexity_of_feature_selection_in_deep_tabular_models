@@ -27,3 +27,18 @@ Recovery imports the selected surviving convolution and BN tensors, recalibrates
 Results go to `outputs/runs/resnet50_channel_routers/comparison.csv`, updated after each scope. Each completed model has three official test rows: `full_gated` (deterministic per-image masks, plus the active fraction over gated channels), `compact_before_bn` (sliced selected search weights, prior to recovery BN recalibration), and `compact_recovered` (validation-selected recovered model). Stored parameters include the routers for `full_gated`. Compare the first two rows to measure the change from input-dependent to fixed masks. Test results are exploratory.
 
 Use `--scopes block` for one model, or `--scopes free` for a separate free-logit control. `--dry-run` resolves the requested recipes without datasets. `--test-only` reads finished runs. A rerun reuses completed training and stops on incomplete run directories. Pass a fresh `--output PATH` for a different experiment.
+
+## Queue nine recovery runs on the training server
+
+Run this from the original checkout while the first three models are training. The shell reads the previous launcher's PID, checks the final test reports and fast-forwards the checkout only when the queue is finished. A second copy of the waiter exits if one is already active.
+
+```bash
+mkdir -p outputs/logs
+git fetch origin feature/resnet50-channel-routers && {
+    nohup bash -o pipefail -c 'git show "$1:scripts/queue_router_recoveries.sh" | bash -s -- "$1"' \
+        _ "$(git rev-parse FETCH_HEAD)" </dev/null >>outputs/logs/router_recovery9.log 2>&1 &
+}
+tail -f outputs/logs/router_recovery9.log
+```
+
+Each variant reuses its scope's selected search weights and saved validation frequencies. The first two exports target about 10M physical parameters, followed by points near 7M and 12M for mask/block and 6M to 7M for model. Each cutoff is fixed before recovery. Per-image gates still open at probability above 0.5. Each compact network receives surviving search weights, train-only BN200 and 90 fresh recovery epochs. Validation selects its final model. The original run supplies the frozen full-gated test row when its checkpoint and dataset match. Both compact test rows are measured for each export. The combined table is updated after each run in `outputs/runs/resnet50_router_recovery9/comparison.csv`.

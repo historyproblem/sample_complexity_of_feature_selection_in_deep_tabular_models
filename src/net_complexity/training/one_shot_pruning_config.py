@@ -19,6 +19,7 @@ from .accuracy_guided_config import (
 
 PROTOCOL = "pruning_v3_one_shot_60_90"
 ABLATION_PROTOCOL = "pruning_v3_size_ablations_60_90"
+ROUTER_REEXPORT_POLICY = "fixed_source_checkpoint_new_frequency"
 TIMING_ABLATION = "warmup_init_grid_v1"
 HANDOFF_PROTOCOL = "pruning_v3_optimizer_scheduler_handoff_60_90"
 MAPPED_REPEATS_PROTOCOL = "pruning_v3_mapped_optimizer_fresh_scheduler_repeats2_60_90"
@@ -115,6 +116,14 @@ def validate_config(config):
         }
         if timing:
             _keys.add("lambda_timing_ablation")
+        if "router_reexport_min_open_frequency" in one:
+            _keys.add("router_reexport_min_open_frequency")
+            cut = one["router_reexport_min_open_frequency"]
+            router = plain["model"]["backbone"].get("channel_router") or {}
+            _require(type(cut) in (float, int) and 0 <= cut <= 1
+                     and router.get("scope") in ("mask", "block", "model")
+                     and cut != router.get("min_open_frequency") and one["branches"] == ["inherited"],
+                     "router re-export requires a new cutoff and inherited recovery")
         _require(set(one) == _keys, "size-ablation fields differ")
         block = plain["model"]["backbone"]["resnet_block"]
         internal = block.get("gate_internal_width") is True and block.get("gate_output") is False

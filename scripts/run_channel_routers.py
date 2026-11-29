@@ -30,6 +30,15 @@ def configure(scope, batches, reference):
     return config
 
 
+def source_recipe(source, frequency):
+    config = OmegaConf.load(source / "resolved_config.yaml")
+    if "router_reexport_min_open_frequency" in config.one_shot:
+        raise ValueError("Use the original routed search as the source")
+    OmegaConf.update(config, "one_shot.router_reexport_min_open_frequency", frequency, force_add=True)
+    validate_config(config)
+    return config
+
+
 def evaluate_three(run_dir, config):
     import torch
     from hydra.utils import instantiate
@@ -57,7 +66,24 @@ def evaluate_three(run_dir, config):
     loader, info = build_test_loader(config.dataloaders.path_to_data, config.dataloaders.batch_size,
                                      config.dataloaders.num_workers, config.device)
     rows = []
+    full_result_source = None
+    if "router_reexport_min_open_frequency" in config.one_shot:
+        original_path = Path(selection["reused_search_from"]) / "router_test_results.json"
+        if original_path.is_file():
+            original = json.loads(original_path.read_text())
+            if (original["selected_checkpoint_hash"] == final["selected_checkpoint_hash"]
+                    and original["mask_hash"] == selection["trace"]["source_mask_hash"]
+                    and original["dataset"] == info):
+                [row] = [r for r in original["rows"] if r["stage"] == "full_gated"]
+                if (row["selected_search_epoch"] != selection["selected_epoch"] or row["recovery_epoch"] != 0
+                        or row["examples"] != info["example_count"] or row["correct"] / row["examples"] != row["test_accuracy"]
+                        or row["stored_parameters"] != sum(p.numel() for p in full.parameters())):
+                    raise ValueError("Source full-gated test row does not match the selected checkpoint")
+                full_result_source = str(original_path)
+                rows.append(row)
     for stage, model in (("full_gated", full), ("compact_before_bn", compact), ("compact_recovered", recovered)):
+        if stage == "full_gated" and full_result_source is not None:
+            continue
         model.to(config.device).eval()
         usage = RouterUsage(model.backbone) if isinstance(model.backbone, RoutedResNet) else None
         metrics, _ = evaluate_fixed(model, loader, config.device, job=stage,
@@ -75,6 +101,8 @@ def evaluate_three(run_dir, config):
                      "correct": metrics["correct_count"], "examples": metrics["example_count"]})
     report = {"dataset": info, "selected_checkpoint_hash": final["selected_checkpoint_hash"],
               "recovery_state_hash": final["model_state_hash"], "mask_hash": final["mask_hash"], "rows": rows}
+    if full_result_source is not None:
+        report["full_gated_result_reused_from"] = full_result_source
     write_json(run_dir / "router_test_results.json", report)
     return rows
 
@@ -95,7 +123,9 @@ def write_summary(output):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scopes", choices=SCOPES, nargs="+", default=list(SCOPES[:3]))
+    parser.add_argument("--scopes", choices=SCOPES, nargs="+")
+    parser.add_argument("--reexport-from", type=Path, help="Use the selected search weights in this completed run")
+    parser.add_argument("--min-open-frequency", type=float, help="New fixed-mask frequency cutoff for re-export")
     parser.add_argument("--calibration-batches", type=int, help="First N fixed validation batches (default: all)")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--dense-source", type=Path, help="Existing matching zero-epoch initializer and reference")
@@ -104,13 +134,27 @@ def main(argv=None):
     parser.add_argument("--test-only", action="store_true", help="Evaluate finalized runs without training")
     parser.add_argument("--dry-run", action="store_true", help="Resolve recipes without data or training")
     args = parser.parse_args(argv)
+    output = args.output.resolve()
+    if (args.reexport_from is None) != (args.min_open_frequency is None):
+        parser.error("--reexport-from and --min-open-frequency must be specified together")
+    reexport_cfg = None
+    if args.reexport_from is not None:
+        args.reexport_from = args.reexport_from.resolve()
+        if (args.scopes or args.calibration_batches is not None or args.dense_source is not None
+                or output.is_relative_to(args.reexport_from) or args.reexport_from.is_relative_to(output)):
+            parser.error("Re-export uses the saved scope, calibration and reference. Specify a separate --output.")
+        reexport_cfg = source_recipe(args.reexport_from, args.min_open_frequency)
+        args.scopes = [reexport_cfg.model.backbone.channel_router.scope]
+    elif args.scopes is None:
+        args.scopes = list(SCOPES[:3])
     if len(set(args.scopes)) != len(args.scopes) or (args.calibration_batches is not None and args.calibration_batches < 1):
         parser.error("Choose unique scopes and a positive validation batch limit")
-    output = args.output.resolve()
     if args.dry_run:
         for scope in args.scopes:
-            cfg = configure(scope, args.calibration_batches, args.dense_source)
-            print(f"{scope}: {cfg.one_shot.search_epochs}+{cfg.one_shot.final_epochs}, "
+            cfg = reexport_cfg or configure(scope, args.calibration_batches, args.dense_source)
+            budget = (f"reuse search, frequency={args.min_open_frequency}, 0+{cfg.one_shot.final_epochs} new epochs"
+                      if reexport_cfg is not None else f"{cfg.one_shot.search_epochs}+{cfg.one_shot.final_epochs}")
+            print(f"{scope}: {budget}, "
                   f"router={cfg.model.backbone.channel_router}, output={output / scope}")
         return
 
@@ -121,7 +165,7 @@ def main(argv=None):
     output.mkdir(parents=True, exist_ok=True)
     with queue_lock(output):
         reference = args.dense_source
-        if not args.test_only:
+        if not args.test_only and reexport_cfg is None:
             study = OmegaConf.load(REFERENCE_STUDY)
             reference = prepare_reference(study, args)
         for scope in args.scopes:
@@ -129,8 +173,9 @@ def main(argv=None):
             if not run_dir.exists():
                 if args.test_only:
                     raise FileNotFoundError(f"No completed run at {run_dir}")
-                config = configure(scope, args.calibration_batches, reference)
-                run_one_shot_pruning(config, run_dir, bounded_checkpoints=True, keep_epoch_checkpoints=False)
+                config = reexport_cfg or configure(scope, args.calibration_batches, reference)
+                run_one_shot_pruning(config, run_dir, bounded_checkpoints=True, keep_epoch_checkpoints=False,
+                                     reuse_search_from=args.reexport_from)
             else:
                 state_file = run_dir / "one_shot_state.json"
                 if not state_file.is_file() or json.loads(state_file.read_text())["status"] != "completed":
@@ -139,7 +184,13 @@ def main(argv=None):
                 saved = OmegaConf.select(config, "model.backbone.channel_router.scope", default="free")
                 if (saved or "free") != scope:
                     raise ValueError(f"Stored router scope differs at {run_dir}")
-                if not args.test_only and config != configure(scope, args.calibration_batches, reference):
+                if reexport_cfg is not None:
+                    selected = json.loads((run_dir / "selection.json").read_text())
+                    source_meta = json.loads((args.reexport_from / "router_validation.json").read_text())
+                    if (config != reexport_cfg or selected.get("reused_search_from") != str(args.reexport_from)
+                            or selected["selected_checkpoint_hash"] != source_meta["selected_checkpoint_hash"]):
+                        raise ValueError(f"Existing export uses another source or cutoff at {run_dir}")
+                elif not args.test_only and config != configure(scope, args.calibration_batches, reference):
                     raise ValueError(f"Existing run has a different recipe at {run_dir}")
             previous = run_dir / "router_test_results.json"
             if previous.is_file() and not args.test_only:
