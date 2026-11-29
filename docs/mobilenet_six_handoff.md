@@ -73,6 +73,27 @@ histories, checkpoints and summaries are retained.
 
 ## Results and reuse
 
+Collect a live metadata snapshot with `scripts/collect_mobilenet_results.py`.
+It derives the output directory from the cohort config, collects histories,
+configs, summaries and the launcher log, and excludes all checkpoint weights.
+Every archive includes `COLLECTION_DIAGNOSTICS.json` with the exact paths and
+file counts. No-data collections return a nonzero exit status and are explicitly
+labeled diagnostic-only.
+
+For a running checkout, obtain the collector without pulling/changing HEAD:
+
+```bash
+git fetch origin
+git show origin/feature/mobilenet-weight-handoff:scripts/collect_mobilenet_results.py \
+  > /tmp/collect_mobilenet_results.py
+.venv/bin/python /tmp/collect_mobilenet_results.py
+```
+
+This leaves the training code/commit fingerprint unchanged. Use `--run-root`
+only if the runner was launched with a custom `--output`, and `--log` if stdout
+was redirected to another file. `--repo-root` can identify the training clone
+when running outside it. Training does not need to be stopped.
+
 Default output: `outputs/runs/mobilenet_six_handoff_20261129`.
 
 - `comparison.csv` and `comparison.json` are updated after each recovery and
