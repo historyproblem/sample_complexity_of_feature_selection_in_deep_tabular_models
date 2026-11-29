@@ -30,7 +30,7 @@ Use `--scopes block` for one model, or `--scopes free` for a separate free-logit
 
 ## Queue nine recovery runs on the training server
 
-Run this from the original checkout while the first three models are training. The shell reads the previous launcher's PID, checks the final test reports and fast-forwards the checkout only when the queue is finished. A second copy of the waiter exits if one is already active.
+Run this from the original checkout, during training or after interruption. The waiter looks for the original Python launcher on the Linux server and waits for it to exit. Each scope can start as soon as the GPU is free and its completed search has saved the selected checkpoint. An interrupted recovery or missing original test report is fine. A scope with missing search files is skipped. A second copy of the waiter exits if one is already active.
 
 ```bash
 mkdir -p outputs/logs

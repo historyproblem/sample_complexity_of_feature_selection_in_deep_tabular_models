@@ -124,7 +124,7 @@ def write_summary(output):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scopes", choices=SCOPES, nargs="+")
-    parser.add_argument("--reexport-from", type=Path, help="Use the selected search weights in this completed run")
+    parser.add_argument("--reexport-from", type=Path, help="Use the selected weights from a completed search")
     parser.add_argument("--min-open-frequency", type=float, help="New fixed-mask frequency cutoff for re-export")
     parser.add_argument("--calibration-batches", type=int, help="First N fixed validation batches (default: all)")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
@@ -186,7 +186,10 @@ def main(argv=None):
                     raise ValueError(f"Stored router scope differs at {run_dir}")
                 if reexport_cfg is not None:
                     selected = json.loads((run_dir / "selection.json").read_text())
-                    source_meta = json.loads((args.reexport_from / "router_validation.json").read_text())
+                    source_meta_path = args.reexport_from / "router_validation.json"
+                    if not source_meta_path.is_file():
+                        source_meta_path = args.reexport_from / "selection.json"
+                    source_meta = json.loads(source_meta_path.read_text())
                     if (config != reexport_cfg or selected.get("reused_search_from") != str(args.reexport_from)
                             or selected["selected_checkpoint_hash"] != source_meta["selected_checkpoint_hash"]):
                         raise ValueError(f"Existing export uses another source or cutoff at {run_dir}")

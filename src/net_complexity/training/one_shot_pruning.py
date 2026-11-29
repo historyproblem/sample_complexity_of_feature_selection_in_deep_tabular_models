@@ -114,12 +114,14 @@ def reexport_router_mask(carrier, source_mask_hash, epoch, frequency, floor):
     backbone = carrier.backbone
     if not isinstance(backbone, RoutedResNet) or int(backbone.calibration_epoch) != epoch:
         raise ValueError("Re-export requires routed validation statistics from the selected epoch")
-    original, _ = select_learned_closed(carrier, {}, floor)
+    original, original_selector = select_learned_closed(carrier, {}, floor)
     if mask_hash(original) != source_mask_hash:
         raise ValueError("Original cutoff no longer reproduces the source selection mask")
     for gate in gates(carrier).values():
         gate.min_open_frequency = frequency
-    return select_learned_closed(carrier, {}, floor)
+    mask, selector = select_learned_closed(carrier, {}, floor)
+    selector["source_parameters"] = original_selector["params_after"]
+    return mask, selector
 
 
 def evaluate_search_candidate(config, model, checkpoint, path, train_loader,
@@ -745,8 +747,11 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
                 if reexport_cut is not None:
                     original_recipe = OmegaConf.to_container(config, resolve=True)
                     del original_recipe["one_shot"]["router_reexport_min_open_frequency"]
-                    if source_status != "completed" or original_recipe != OmegaConf.to_container(source_config, resolve=True):
-                        raise ValueError("Router re-export must use the completed source run's exact training recipe")
+                    search_stage = source_state.get("stages", {}).get("shared_search", {})
+                    if search_stage.get("status") != "completed" or search_stage.get("epochs_completed") != search_epochs:
+                        raise ValueError(f"Router re-export requires the completed {search_epochs}-epoch shared search")
+                    if original_recipe != OmegaConf.to_container(source_config, resolve=True):
+                        raise ValueError("Router re-export must use the source search training recipe")
                 elif source_status not in {"search_only_completed", "no_feasible_search"}:
                     raise ValueError(
                         "Reusable search must have status=search_only_completed or no_feasible_search"
@@ -761,7 +766,7 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
                     raise ValueError("Reusable search used a different zero-epoch initializer")
                 if int(source_state.get("shared_search_ledger", {}).get("search_epochs_consumed", -1)) != search_epochs:
                     raise ValueError("Reusable search did not complete the configured search budget")
-                reused_fallback = source_status == "no_feasible_search"
+                reused_fallback = reexport_cut is None and source_status == "no_feasible_search"
                 if reused_fallback:
                     records = source_selection.get("trace")
                     if not isinstance(records, list) or not records:
@@ -786,13 +791,12 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
                     if not isinstance(source_ledger, dict):
                         raise ValueError("Reusable no-feasible search has no consumed search ledger")
                 else:
-                    required = (source_diagnostics_path, source_checkpoint_path)
+                    required = (source_checkpoint_path,) if reexport_cut is not None else (source_checkpoint_path, source_diagnostics_path)
                     missing = [str(path) for path in required if not path.is_file()]
                     if missing:
                         raise FileNotFoundError(
                             "Reusable search is incomplete; missing: " + ", ".join(missing)
                         )
-                    source_diagnostics = json.loads(source_diagnostics_path.read_text())
                     if file_hash(source_checkpoint_path) != source_selection.get("selected_checkpoint_hash"):
                         raise ValueError("Reusable selected checkpoint hash differs from selection.json")
                     source_mask = source_selection.get("pruning_mask")
@@ -801,12 +805,14 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
                     selected = {
                         "epoch": int(source_selection["selected_epoch"]),
                         "path": str(source_checkpoint_path),
-                        "accuracy": float(source_diagnostics["gated_validation"]["accuracy"]),
-                        "ce_loss": float(source_diagnostics["gated_validation"]["ce_loss"]),
-                        "physical_cost": int(source_diagnostics["physical_cost"]["physical_total_parameters"]),
                         "pruning_mask": source_mask,
-                        "selector": source_diagnostics["selector"],
                     }
+                    if reexport_cut is None:
+                        source_diagnostics = json.loads(source_diagnostics_path.read_text())
+                        selected.update(accuracy=float(source_diagnostics["gated_validation"]["accuracy"]),
+                                        ce_loss=float(source_diagnostics["gated_validation"]["ce_loss"]),
+                                        physical_cost=int(source_diagnostics["physical_cost"]["physical_total_parameters"]),
+                                        selector=source_diagnostics["selector"])
                     if search_selection_bn_batches(config):
                         metrics = source_selection["selection_validation"]
                         selected.update(
@@ -826,7 +832,6 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
                             "selected_epoch": selected["epoch"],
                             "source_mask_hash": source_selection["mask_hash"],
                             "source_frequency": source_config.model.backbone.channel_router.min_open_frequency,
-                            "source_parameters": selected["physical_cost"],
                             "export_frequency": reexport_cut,
                             "quality_threshold": source_selection["quality_threshold"],
                             "reference_epoch": search_epochs,
@@ -872,6 +877,7 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
                     selected_carrier, selection_trace["source_mask_hash"], selected["epoch"],
                     reexport_cut, float(cfg.accuracy_guided.eligibility.min_keep_ratio),
                 )
+                selection_trace["source_parameters"] = measured["source_parameters"]
                 selected.update(pruning_mask=new_mask, physical_cost=measured["params_after"],
                                 selector=measured, selection_predictor="fixed_mask_from_saved_validation_frequencies")
                 progress_message("export", f"Reused epoch {selected['epoch']}, frequency cutoff {reexport_cut:g}, "
