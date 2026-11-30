@@ -1,0 +1,8 @@
+# @package _global_
+# E1 only: the same learned architecture with trained or fresh random weights.
+defaults:
+  - /experiment/pruning_v3/ablations_internal_stochastic_st
+  - _self_
+
+one_shot:
+  branches: [inherited, scratch]

@@ -22,6 +22,11 @@ def matching_reference(source, study):
 def prepare_reference(study, args):
     output = Path(args.output or queue.ROOT / study["output"]).resolve()
     candidates = [Path(args.dense_source or queue.ROOT / study["reference_output"]).resolve(), output / "reference_inputs"]
+    if study["protocol"] == queue.INHERITANCE4_PROTOCOL and not args.dense_source:
+        candidates.extend(queue.ROOT / path for path in (
+            "outputs/baseline/one_shot_dense_reference_seed42",
+            "outputs/runs/epoch_split_dense_reference_seed42_fresh",
+        ))
     for candidate in candidates:
         if matching_reference(candidate, study):
             args.dense_source = candidate
@@ -59,7 +64,7 @@ def main(argv=None, *, default_config=DEFAULT_CONFIG, default_stage="run"):
     args.skip_wait, args.keep_epoch_checkpoints = True, False
     try:
         study = queue.load_study(args.config)
-        queue.require(study["protocol"] in {queue.FULL4_PROTOCOL, queue.FULL3_PROTOCOL, queue.FULL2_PROTOCOL, queue.TIMING12_PROTOCOL},
+        queue.require(study["protocol"] in {queue.FULL4_PROTOCOL, queue.INHERITANCE4_PROTOCOL, queue.FULL3_PROTOCOL, queue.FULL2_PROTOCOL, queue.TIMING12_PROTOCOL},
                       "This launcher requires a fresh full-model or timing-grid configuration")
         queue.require(study["protocol"] != queue.TIMING12_PROTOCOL or args.stage in {"search", "inspect"},
                       "Timing12 is search-only; recovery/test require a separate explicit launch")

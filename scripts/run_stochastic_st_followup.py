@@ -28,6 +28,7 @@ from net_complexity.training.one_shot_pruning_config import compose_config, vali
 DEFAULT_CONFIG = ROOT / "configs/experiment/pruning_v3/stochastic_st_followup5.yaml"
 PROTOCOL = "pruning_v3_stochastic_st_followup5_v1"
 FULL4_PROTOCOL = "pruning_v3_stochastic_st_full4_v1"
+INHERITANCE4_PROTOCOL = "pruning_v3_stochastic_st_inheritance4_v1"
 FULL3_PROTOCOL = "pruning_v3_stochastic_st_full3_v1"
 FULL2_PROTOCOL = "pruning_v3_stochastic_st_full2_v1"
 RECOVERY3_PROTOCOL = "pruning_v3_stochastic_st_recovery3_v1"
@@ -42,12 +43,14 @@ def load_study(path):
     fields = {"protocol", "config", "reference_output", "output", "seed", "recoveries", "searches",
               "reference_sha256", "initializer_model_state_hash", "split_indices_hash"}
     timing = study.get("protocol") in {TIMING12_PROTOCOL, TIMING_RECOVERY8_PROTOCOL}
-    bounded = study.get("protocol") in {FULL4_PROTOCOL, FULL3_PROTOCOL, FULL2_PROTOCOL, *RECOVERY_PROTOCOLS, TIMING12_PROTOCOL}
+    bounded = study.get("protocol") in {FULL4_PROTOCOL, INHERITANCE4_PROTOCOL, FULL3_PROTOCOL, FULL2_PROTOCOL, *RECOVERY_PROTOCOLS, TIMING12_PROTOCOL}
     require(set(study) == fields | ({"checkpoint_retention"} if bounded else set()), "Invalid followup fields")
     config_name = "experiment/pruning_v3/stochastic_st_timing" if timing else "experiment/pruning_v3/stochastic_st_inherited"
-    require(study["protocol"] in {PROTOCOL, FULL4_PROTOCOL, FULL3_PROTOCOL, FULL2_PROTOCOL, *RECOVERY_PROTOCOLS, TIMING12_PROTOCOL}
+    if study.get("protocol") == INHERITANCE4_PROTOCOL:
+        config_name = "experiment/pruning_v3/stochastic_st_inheritance"
+    require(study["protocol"] in {PROTOCOL, FULL4_PROTOCOL, INHERITANCE4_PROTOCOL, FULL3_PROTOCOL, FULL2_PROTOCOL, *RECOVERY_PROTOCOLS, TIMING12_PROTOCOL}
             and study["seed"] == 42 and study["config"] == config_name, "Invalid followup recipe")
-    counts = {PROTOCOL: (3, 2), FULL4_PROTOCOL: (0, 4), FULL3_PROTOCOL: (0, 3), FULL2_PROTOCOL: (0, 2), RECOVERY3_PROTOCOL: (3, 0),
+    counts = {PROTOCOL: (3, 2), FULL4_PROTOCOL: (0, 4), INHERITANCE4_PROTOCOL: (0, 4), FULL3_PROTOCOL: (0, 3), FULL2_PROTOCOL: (0, 2), RECOVERY3_PROTOCOL: (3, 0),
               QUALITY_RECOVERY2_PROTOCOL: (2, 0), TIMING12_PROTOCOL: (0, 12), TIMING_RECOVERY8_PROTOCOL: (8, 0)}
     require((len(study["recoveries"]), len(study["searches"])) == counts[study["protocol"]], "Unexpected number of models")
     if bounded:
@@ -103,6 +106,9 @@ def load_study(path):
                     and re.fullmatch(r"[a-f0-9]{16}", row["selected_checkpoint_sha256_prefix"]), "Invalid measured source pin")
         ids.append(row["id"])
     require(len(set(ids)) == len(ids), "Duplicate job IDs")
+    if study["protocol"] == INHERITANCE4_PROTOCOL:
+        require(len({(r["soft_drop"], r["hard_drop"]) for r in study["searches"]}) == 4,
+                "Inheritance ablation requires four different threshold settings")
     if study["protocol"] == TIMING12_PROTOCOL:
         combinations = {(row["warmup"], row["lambda_init"], row["soft_drop"]) for row in study["searches"]}
         require(combinations == set(product((10, 15), (.001, .01), (.005, .01, .015))), "Timing grid must contain all12 Cartesian combinations")
@@ -110,6 +116,10 @@ def load_study(path):
     for value in [*study["reference_sha256"].values(), study["initializer_model_state_hash"], study["split_indices_hash"]]:
         require(re.fullmatch(r"[a-f0-9]{64}", value), "Invalid reference checksum")
     return study
+
+
+def branch_names(study):
+    return ("inherited", "scratch") if study["protocol"] == INHERITANCE4_PROTOCOL else ("inherited",)
 
 
 def configured(study, row, args):
@@ -126,7 +136,7 @@ def configured(study, row, args):
     if args.device:
         config.device = args.device
     validate_config(config)
-    require(list(config.one_shot.branches) == ["inherited"], "Only the inherited main-method branch is allowed")
+    require(tuple(config.one_shot.branches) == branch_names(study), "Recovery branches differ from the study protocol")
     return config
 
 
@@ -186,29 +196,39 @@ def review_source(source, config, study, row, *, from_old_queue):
     return review
 
 
-def check_completed(path, config, review):
+def check_completed(path, config, review, branches=("inherited",)):
     state = read_json(path / "one_shot_state.json")
     require(state["status"] == "completed" and state["test_evaluated"] is False,
             f"Partial recovery retained; refusing another 90 epochs: {path}")
     require(canonical(OmegaConf.load(path / "resolved_config.yaml")) == canonical(config), "Completed recipe differs")
-    require(set(state["branches"]) == {"inherited"}, "Exactly one inherited branch required")
-    branch = state["branches"]["inherited"]
-    require(branch["status"] in {"completed", "infeasible"} and branch["ledger"]["global_training_epoch"] == 150
-            and branch["ledger"]["search_epochs_consumed"] == 60 and branch["final_training_epochs_executed"] == 90,
-            "Incomplete 150-epoch training ledger")
-    require(branch["optimizer_state_initialization"] == "fresh"
-            and branch["scheduler_state_initialization"] == "fresh_final_stage_cosine"
-            and branch["bn_calibration"]["batches"] == 200, "Recovery initialization/calibration changed")
-    stage = state["stages"]["inherited"]["stage_metadata"]
-    require(stage["kind"] == "physical_final" and stage["held_controller_state"] is not None,
-            "Physical recovery lost the held adaptive-controller state")
+    require(set(state["branches"]) == set(branches), "Completed recovery branch set differs")
     selection = read_json(path / "selection.json")
     require(selection["mask_hash"] == review["mask_hash"] and selection["selected_epoch"] == review["selected_epoch"]
             and digest(path / "selected_checkpoint.pt") == review["files"]["selected_checkpoint.pt"], "Recovery reselected the source")
-    require(branch["final_cost"]["physical_total_parameters"] == review["physical_parameters"], "Physical architecture size changed")
-    require(read_json(path / "inherited/branch_state.json") == branch
-            and (path / "inherited/deployment.pt").is_file() and (path / "inherited/initial_state.pt").is_file(), "Incomplete deployment files")
-    return branch
+    for name in branches:
+        branch = state["branches"][name]
+        require(branch["status"] in {"completed", "infeasible"} and branch["ledger"]["global_training_epoch"] == 150
+                and branch["ledger"]["search_epochs_consumed"] == 60 and branch["final_training_epochs_executed"] == 90,
+                "Incomplete 150-epoch training ledger")
+        require(branch["optimizer_state_initialization"] == "fresh"
+                and branch["scheduler_state_initialization"] == "fresh_final_stage_cosine"
+                and branch["bn_calibration"]["batches"] == 200, "Recovery initialization/calibration changed")
+        stage = state["stages"][name]["stage_metadata"]
+        require(stage["kind"] == "physical_final" and stage["held_controller_state"] is not None,
+                "Physical recovery lost the held adaptive-controller state")
+        require(branch["final_cost"]["physical_total_parameters"] == review["physical_parameters"], "Physical architecture size changed")
+        require(read_json(path / name / "branch_state.json") == branch
+                and (path / name / "deployment.pt").is_file() and (path / name / "initial_state.pt").is_file(), "Incomplete deployment files")
+    if branches == ("inherited", "scratch"):
+        inherited, scratch = (state["branches"][name] for name in branches)
+        require(inherited["mask_hash"] == scratch["mask_hash"] == review["mask_hash"]
+                and inherited["architecture_hash"] == scratch["architecture_hash"]
+                and inherited["final_cost"] == scratch["final_cost"], "Paired recovery architectures or masks differ")
+        require(inherited["initialization"] == "selected_surviving_state"
+                and scratch["initialization"] == "pytorch_default_all_trainable_and_bn"
+                and inherited["pre_bn_calibration_state_hash"] != scratch["pre_bn_calibration_state_hash"],
+                "Paired recovery initialization policies differ")
+    return state["branches"]["inherited"]
 
 
 def preflight(study, args):
@@ -233,7 +253,7 @@ def preflight(study, args):
     for cell in cells:
         cell["review"] = review_source(cell["source"], cell["config"], study, cell["row"],
                                        from_old_queue=cell["existing"] and study["protocol"] == PROTOCOL) if cell["source"].exists() else None
-        cell["completed"] = check_completed(cell["output"], cell["config"], cell["review"]) if cell["output"].exists() else None
+        cell["completed"] = check_completed(cell["output"], cell["config"], cell["review"], branch_names(study)) if cell["output"].exists() else None
     return output, cells
 
 
@@ -360,18 +380,20 @@ def run_searches(study, cells, output, bounded):
 def execute(study, args):
     rows = study["recoveries"] + study["searches"]
     model_count = len(rows)
+    branches = branch_names(study)
     search_only = args.stage == "search"
     require(study["protocol"] != TIMING12_PROTOCOL or args.stage in {"search", "inspect"},
             "Timing12 is search-only; recovery/test require a separate explicit launch")
-    require(not search_only or (study["protocol"] in {FULL4_PROTOCOL, FULL3_PROTOCOL, FULL2_PROTOCOL, TIMING12_PROTOCOL} and not study["recoveries"]),
+    require(not search_only or (study["protocol"] in {FULL4_PROTOCOL, INHERITANCE4_PROTOCOL, FULL3_PROTOCOL, FULL2_PROTOCOL, TIMING12_PROTOCOL} and not study["recoveries"]),
             "Search-only requires a fresh full-model study without existing-source recoveries")
-    new_epochs = len(study["searches"]) * 60 if search_only else len(study["recoveries"]) * 90 + len(study["searches"]) * 150
+    new_epochs = (len(study["searches"]) * 60 if search_only else
+                  len(study["recoveries"]) * 90 * len(branches) + len(study["searches"]) * (60 + 90 * len(branches)))
     bounded = study.get("checkpoint_retention") == "online_validation_winner_best_last"
     wait_original = not args.skip_wait and study["protocol"] not in RECOVERY_PROTOCOLS
     configs = [configured(study, row, args) for row in rows]
     block = configs[0].model.backbone.resnet_block
     plan = {"stage": args.stage, "models": model_count, "existing_search_recoveries": len(study["recoveries"]), "new_searches": len(study["searches"]),
-            "recovery_branches_per_model": [] if search_only else ["inherited"],
+            "recovery_branches_per_model": [] if search_only else list(branches),
             "new_training_epochs": new_epochs if args.stage in {"run", "search"} else 0,
             "bounded_epoch_checkpoints": bounded,
             "per_model_total_epochs": 150, "test_after_each_model": not search_only, "wait_for_original_search_process": wait_original,
@@ -381,6 +403,10 @@ def execute(study, args):
                                   "soft_drop": row["soft_drop"], "hard_drop": row["hard_drop"],
                                   **(timing_details(config) if study["protocol"] in {TIMING12_PROTOCOL, TIMING_RECOVERY8_PROTOCOL} else {})}
                                  for row, config in zip(rows, configs)]}
+    if study["protocol"] == INHERITANCE4_PROTOCOL:
+        plan.update(architectures=model_count, models=model_count * len(branches),
+                    new_recoveries=0 if search_only else model_count * len(branches),
+                    test_after_each_recovery=not search_only)
     if args.dry_run:
         print(json.dumps(plan, indent=2))
         return plan
@@ -389,7 +415,7 @@ def execute(study, args):
     output = Path(args.output or ROOT / study["output"]).resolve()
     if args.stage == "test":
         from stochastic_pruning_test import DeploymentTests
-        tester = DeploymentTests(output, [row["id"] for row in rows], args.device, branches=("inherited",))
+        tester = DeploymentTests(output, [row["id"] for row in rows], args.device, branches=branches)
         targets = [output / row["id"] / "internal/recovery" for row in rows]
         for target in targets:
             require(read_json(target / "one_shot_state.json")["status"] == "completed", "All fits must finish before standalone test")
@@ -419,8 +445,10 @@ def execute(study, args):
         if search_only:
             return run_searches(study, cells, output, bounded)
         from stochastic_pruning_test import DeploymentTests
-        tester = DeploymentTests(output, [row["id"] for row in rows], args.device, branches=("inherited",))
-        state = {"status": "running", "completed_models": [], "planned_models": model_count, "new_training_epochs_allocated": new_epochs}
+        tester = DeploymentTests(output, [row["id"] for row in rows], args.device, branches=branches)
+        state = {"status": "running", "completed_models": [], "planned_models": model_count * len(branches), "new_training_epochs_allocated": new_epochs}
+        if len(branches) > 1:
+            state.update(planned_architectures=model_count, completed_architectures=[])
         write_json(output / "followup_state.json", state)
         from net_complexity.training.one_shot_pruning import run_one_shot_pruning
         try:
@@ -440,13 +468,17 @@ def execute(study, args):
                         require(review_source(cell["source"], config, study, row,
                                               from_old_queue=cell["existing"] and study["protocol"] == PROTOCOL)
                                 == cell["review"], "Source changed after all-source preflight")
-                    print(f"[followup] {row['id']}: inherited recovery90, parameters={cell['review']['physical_parameters']:,}; no search rerun", flush=True)
+                    print(f"[followup] {row['id']}: {'/'.join(branches)} recovery90 each, parameters={cell['review']['physical_parameters']:,}; no search rerun", flush=True)
                     run_one_shot_pruning(config, cell["output"], reuse_search_from=cell["source"],
                                          keep_epoch_checkpoints=args.keep_epoch_checkpoints,
                                          frozen_deployment_callback=tester.callback(config),
                                          **({"bounded_checkpoints": True} if bounded else {}))
-                    check_completed(cell["output"], config, cell["review"])
-                state["completed_models"].append(row["id"])
+                    check_completed(cell["output"], config, cell["review"], branches)
+                if len(branches) > 1:
+                    state["completed_architectures"].append(row["id"])
+                    state["completed_models"].extend(row["id"] + "__" + name for name in branches)
+                else:
+                    state["completed_models"].append(row["id"])
                 write_json(output / "followup_state.json", state)
             state["status"] = "training_completed"
             write_json(output / "followup_state.json", state)

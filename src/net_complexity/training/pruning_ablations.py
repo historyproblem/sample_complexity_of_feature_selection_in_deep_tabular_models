@@ -22,15 +22,17 @@ def build_ablation_branches(config, carrier, learned_mask, identity, *, search_o
         report = {}
     else:
         inherited, scratch, report = build_physical_branches(config, carrier, learned_mask, identity)
-        random_mask = make_matched_random_mask(
-            carrier, learned_mask, seed=int(config.one_shot.random_mask_seed),
-            min_keep_ratio=float(config.accuracy_guided.eligibility.min_keep_ratio),
-        )
-        with isolated_diagnostic_rng():
-            randomized = build_structural(to_v3_config(config), carrier, random_mask).cpu()
-        if sum(p.numel() for p in randomized.parameters()) != sum(p.numel() for p in inherited.parameters()):
-            raise AssertionError("Random and learned physical sizes differ")
-        models = {"inherited": inherited, "scratch": scratch, "random": randomized}
+        models = {"inherited": inherited, "scratch": scratch}
+        if "random" in config.one_shot.branches:
+            random_mask = make_matched_random_mask(
+                carrier, learned_mask, seed=int(config.one_shot.random_mask_seed),
+                min_keep_ratio=float(config.accuracy_guided.eligibility.min_keep_ratio),
+            )
+            with isolated_diagnostic_rng():
+                randomized = build_structural(to_v3_config(config), carrier, random_mask).cpu()
+            if sum(p.numel() for p in randomized.parameters()) != sum(p.numel() for p in inherited.parameters()):
+                raise AssertionError("Random and learned physical sizes differ")
+            models["random"] = randomized
     for name, model in models.items():
         if gates(model):
             raise AssertionError("Ablation recovery must be physically ungated")
