@@ -1,7 +1,7 @@
 {
   "version": 2,
   "experiment": "mobilenetv2_single_pass_weight_handoff_aggressive",
-  "output": "outputs/runs/mobilenet_eight_moderate_warmup_20261201",
+  "output": "outputs/runs/mobilenet_eight_moderate_capw10_20261201",
   "data": "data/tiny-imagenet-200",
   "reference_archive": "outputs/baselines/mobilenet_baseline_partial.tar.gz",
   "common": {
@@ -83,14 +83,14 @@
       "auto_log_step_epoch_fraction": 0.8333333333333334
     },
     {
-      "id": "s08_l1_gap99_100_cap",
+      "id": "s08_l1_gap99_100_w10_cap",
       "lambda_init": 1.0,
       "search_epochs": 30,
       "recovery_epochs": 15,
-      "warmup_epochs": 0,
+      "warmup_epochs": 10,
       "soft_drop": 0.99,
       "hard_drop": 1.0,
-      "auto_log_step_epoch_fraction": 0.03333333333333333
+      "auto_log_step_epoch_fraction": 0.36666666666666664
     }
   ],
   "runs": [
@@ -130,8 +130,8 @@
       "bn": true
     },
     {
-      "id": "run08_l1_gap99_100_cap",
-      "search": "s08_l1_gap99_100_cap",
+      "id": "run08_l1_gap99_100_w10_cap",
+      "search": "s08_l1_gap99_100_w10_cap",
       "bn": true
     }
   ]

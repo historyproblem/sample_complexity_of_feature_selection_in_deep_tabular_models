@@ -20,11 +20,12 @@ targets, removal quotas or size-based recovery filters are introduced.
 | 5 | 0.1 | 10/15 | 10 | 20 | 25 |
 | 6 | 0.1 | 6/10 | 15 | 25 | 30 |
 | 7 | 0.1 | 10/15 | 15 | 25 | 30 |
-| 8 | 1 | 99/100 | 0 | 1 | 2 |
+| 8 | 1 | 99/100 | 10 | 11 | 12 |
 
 Revised on2026-12-01 at the user's request. Runs2/4/6 compare warmups5/10/15
 at the6/10pp band; runs3/5/7 do the same at10/15pp. Run1 is a lower-initial-lambda
-anchor. Four runs have longer warmups: two10-epoch and two15-epoch.
+anchor. Among the first seven, four runs have longer warmups: two10-epoch
+and two15-epoch. The eighth also uses warmup10.
 
 For runs1-7, the auto-step target epoch is warmup+10, giving ten update slots
 after warmup. The step is calculated from each row, never set to a fixed value:
@@ -34,7 +35,8 @@ to the automatic target. Lambda reaches10at that target only if every update
 allows growth. The cap-epoch column is also conditional; an update after
 epoch30does not affect the already finished search training. Adaptive warmup
 holds the initial lambda, not a zero regularization penalty, and the gates
-remain active. Run8's saturation settings are unchanged.
+remain active. Run8 also has a10-epoch controller warmup; its auto horizon is
+epoch11, preserving one update slot for its deliberately fast saturation ramp.
 
 All steps remain `auto`, updates occur every epoch, acc_window3,
 lambda bounds1e-8to80, no booster, no gate reopening and no intermediate recovery.
@@ -54,9 +56,10 @@ For the accepted reference, the maximum validation accuracy at epochs1-30is
 0.7086629746835443. Thus even accuracy0is above reference minus0.99, permitting
 lambda growth on every finite-feedback update. Auto resolves to ln(10), so:
 
-- Training epoch1uses lambda1; its end update sets10.
-- Training epoch2uses lambda10; its end update clips the proposed100to80.
-- Training epochs3-30use lambda80; subsequent increase attempts remain clipped.
+- Epochs1-10hold the initial lambda1during controller warmup.
+- Training epoch11uses lambda1; its end update sets10.
+- Training epoch12uses lambda10; its end update clips the proposed100to80.
+- Training epochs13-30use lambda80; subsequent increase attempts remain clipped.
 
 The adaptive controller is enabled. This last row deliberately makes its
 quality feedback permissive enough to saturate, as requested; it is a pruning
@@ -70,7 +73,8 @@ regression suite previously passed24tests covering pairwise orchestration,
 incremental results after failure, completed reuse, separate search/recovery
 commands, old six-result behavior and the cap trajectory. The revised moderate
 grid was checked by composing16configs and simulating the actual controller;
-no additional test suite or real-data/GPU training was run for this config edit.
+the saturation regression was updated for warmup10and checked separately.
+No real-data/GPU training was run for this config edit.
 
 ## Server checkout and launch
 
@@ -96,7 +100,7 @@ mkdir -p outputs/logs
 nohup .venv/bin/python -u scripts/run_mobilenet_eight.py \
   --config configs/mobilenet_eight_aggressive.json \
   --baseline-archive outputs/baselines/mobilenet_baseline_partial.tar.gz \
-  > outputs/logs/mobilenet_eight_moderate_warmup_20261201.log 2>&1 < /dev/null &
+  > outputs/logs/mobilenet_eight_moderate_capw10_20261201.log 2>&1 < /dev/null &
 ```
 
 Default data is `data/tiny-imagenet-200`; use `--data-root` or
@@ -106,9 +110,9 @@ data/GPU/reference access. `--stage search` runs all eight searches only;
 
 ## Intermediate results
 
-Output: `outputs/runs/mobilenet_eight_moderate_warmup_20261201`.
+Output: `outputs/runs/mobilenet_eight_moderate_capw10_20261201`.
 This new output keeps the previous stronger cohort's artifacts separate; the
-old manifest remains reproducible at commit6598c61. Do not reuse the previous
+older manifests remain reproducible at commits6598c61and348b5c1. Do not reuse the previous
 cohort output with changed settings.
 `comparison.csv`/`.json` retain eight rows and update after every stage; each
 complete pair supplies a physical model's validation and official test result.

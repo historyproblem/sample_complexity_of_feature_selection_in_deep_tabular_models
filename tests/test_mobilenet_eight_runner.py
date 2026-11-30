@@ -93,8 +93,10 @@ def test_cap_probe_hits_cutoff_even_with_zero_accuracy(tmp_path):
         controller.on_epoch_end(epoch=epoch, model=torch.nn.Linear(1, 1),
                                 valid_metrics={"valid_accuracy": 0.0}, apply_lambda=lambda model, value: None)
         trajectory.append(controller.lambda_coef)
-    assert trajectory[0] == pytest.approx(10)
-    assert trajectory[1:] == pytest.approx([80] * 29)
+    warmup = adaptive.warmup_epochs
+    assert trajectory[:warmup] == pytest.approx([cfg.model.lambda_coef] * warmup)
+    assert trajectory[warmup] == pytest.approx(10)
+    assert trajectory[warmup + 1:] == pytest.approx([80] * (29 - warmup))
     assert cfg.model.gumbel_init_mode == "paper_resnet50"
     assert cfg.model.backbone.block.gate_internal_width and not cfg.model.backbone.block.gate_output
     assert cfg.optimizer.pretrained_lr_scale == 1 and cfg.optimizer.gate_weight_decay_scale == 0
