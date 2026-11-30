@@ -1,0 +1,16 @@
+# @package _global_
+# Same model, initialization and lambda schedule; wider validation tolerance.
+defaults:
+  - /experiment/mobilenetv2_single_pass_weight_handoff_aggressive
+  - _self_
+
+training_arguments:
+  adaptive_lambda:
+    soft_drop: 0.15
+    hard_drop: 0.20
+
+mlflow:
+  run_name: mobilenet_resnet_init_l1em1_gap15_20_s30_r15_thr05
+run_history:
+  root_dir: outputs/runs/mobilenet_handoff_resnet_init_widegap_20261201
+  run_name: mobilenet_resnet_init_l1em1_gap15_20_s30_r15_thr05

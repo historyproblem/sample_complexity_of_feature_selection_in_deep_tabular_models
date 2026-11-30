@@ -268,7 +268,8 @@ class MaskedGumbelInvertedResidual(InvertedResidual):
         identity, exactly what ``PrunedGumbelInvertedResidual`` reproduces
         after physical pruning. Only residual blocks (``stride == 1 and
         inp == oup``) can have it: without a skip connection there is no
-        identity to fall back to.
+        identity to fall back to. ``gate_output=False`` disables this gate
+        while retaining optional internal-width gates.
 
     ``mid_gumbel_layer`` — the optional internal-width gate
         (``gate_internal_width=True``), covering the inverted bottleneck's
@@ -318,6 +319,7 @@ class MaskedGumbelInvertedResidual(InvertedResidual):
         disabled_channels: list[int] | None = None,
         gate_internal_width: bool = False,
         disabled_mid_channels: list[int] | None = None,
+        gate_output: bool = True,
     ) -> None:
         super().__init__(inp, oup, stride, expand_ratio, norm_layer=norm_layer)
 
@@ -334,7 +336,7 @@ class MaskedGumbelInvertedResidual(InvertedResidual):
 
         self.gumbel_layer = (
             MaskedGumbelLayer(input_dim=oup, disabled_channels=disabled_channels, **gate_kwargs)
-            if self.use_res_connect
+            if self.use_res_connect and gate_output
             else None
         )
 

@@ -146,12 +146,16 @@ def _channels_to_drop(
     channel_probs: dict[str, dict[int, float]],
     threshold: float,
     already_disabled: dict[str, list[int]],
+    *,
+    include_threshold: bool = False,
 ) -> dict[str, list[int]]:
     result: dict[str, list[int]] = {}
     for layer_name, probs in channel_probs.items():
         disabled_here = set(already_disabled.get(layer_name, []))
         candidates = sorted(
-            ch for ch, prob in probs.items() if prob < threshold and ch not in disabled_here
+            ch for ch, prob in probs.items()
+            if (prob < threshold or (include_threshold and prob == threshold))
+            and ch not in disabled_here
         )
         if not candidates:
             continue
@@ -876,7 +880,13 @@ def run_cyclic_channel_pruning_training(
             channel_probs = _extract_channel_probs(valid_metrics)
 
         if drop_mode == "threshold":
-            new_drop = _channels_to_drop(channel_probs, threshold, disabled_channels)
+            # MobileNet hard evaluation opens iff p > threshold; a tie must
+            # therefore be closed during export too. Keep legacy ResNet's
+            # strict-less selection policy unchanged.
+            new_drop = _channels_to_drop(
+                channel_probs, threshold, disabled_channels,
+                include_threshold=mobile_handoff,
+            )
             if threshold_max_param_fraction is not None and new_drop:
                 probe_model = hydra_instantiate(cycle_cfg.model)
                 total_params = sum(p.numel() for p in probe_model.parameters())

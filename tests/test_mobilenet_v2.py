@@ -323,6 +323,24 @@ def test_expand_ratio_one_block_has_no_internal_gate():
     assert model.features[1].mid_gumbel_layer is None
 
 
+def test_internal_only_mobilenet_gates_keep_stochastic_gradients_and_hard_eval():
+    block = MaskedGumbelInvertedResidual(
+        inp=8, oup=8, stride=1, expand_ratio=6,
+        gate_internal_width=True, gate_output=False,
+        train_gate_mode="gumbel_hard", eval_gate_mode="deterministic_hard",
+    )
+    assert block.gumbel_layer is None
+    x = torch.randn(2, 8, 4, 4)
+    block.train()
+    block(x).square().mean().backward()
+    gradient = block.mid_gumbel_layer.logits.grad
+    assert gradient is not None and torch.isfinite(gradient).all()
+    assert gradient.abs().sum() > 0
+    block.eval()
+    with torch.no_grad():
+        torch.testing.assert_close(block(x), block(x), rtol=0, atol=0)
+
+
 def test_internal_width_soft_mask_equals_physical_pruning():
     """The masked block and the narrowed block must compute the same thing.
 

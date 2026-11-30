@@ -117,6 +117,106 @@ def test_mobile_handoff_copies_trained_weights_bn_and_preserves_forward():
         torch.testing.assert_close(value, before[name], rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("gate_output", [False, True])
+@pytest.mark.parametrize("keep", ["half", "one"])
+def test_full_mobile_handoff_all_tensors_and_deterministic_forward(gate_output, keep):
+    """Audit all17 blocks, original coordinates and severely narrowed widths."""
+    torch.manual_seed(42)
+    source = ClassificationFeatureSelectionWrapper(
+        backbone=MobileNetV2(
+            num_classes=200,
+            block=partial(
+                MaskedGumbelInvertedResidual, gate_internal_width=True,
+                gate_output=gate_output, train_gate_mode="gumbel_hard",
+                eval_gate_mode="deterministic_hard", gate_threshold=0.5,
+            ),
+        ), lambda_coef=0.1, gumbel_init_mode="paper_resnet50",
+    )
+    # Non-default trained-like weights and BN state prevent an accidental
+    # fresh initialization or partial buffer copy from passing this audit.
+    with torch.no_grad():
+        for index, parameter in enumerate(source.parameters(), 1):
+            parameter.add_(index * 1e-5)
+        for module in source.modules():
+            if isinstance(module, nn.BatchNorm2d):
+                module.weight.uniform_(0.7, 1.3)
+                module.bias.uniform_(-0.2, 0.2)
+                module.running_mean.uniform_(-0.3, 0.3)
+                module.running_var.uniform_(0.7, 1.3)
+                module.num_batches_tracked.fill_(17)
+
+    mask, spec = {}, {}
+    generator = torch.Generator().manual_seed(7)
+    gates = get_gumbel_modules(source)
+    assert len(gates) == (26 if gate_output else 16)
+    for name, gate in gates.items():
+        width = gate.logits.shape[0]
+        count = width // 2 if keep == "half" else 1
+        survivors = set(torch.randperm(width, generator=generator)[:count].tolist())
+        dropped = [channel for channel in range(width) if channel not in survivors]
+        mask[name] = dropped
+        block_name, boundary = name.removeprefix("backbone.").rsplit(".", 1)
+        spec.setdefault(block_name, {})[
+            "mid" if boundary == "mid_gumbel_layer" else "output"
+        ] = dropped
+        with torch.no_grad():
+            gate.logits[:, 0].zero_()
+            gate.logits[:, 1].fill_(4.0)
+            gate.logits[dropped, 1] = -4.0
+    apply_channel_mask(source, mask)
+    source.backbone.pretrained_parameter_names = frozenset(
+        name for name, _ in source.backbone.named_parameters()
+        if "classifier" not in name and "gumbel_layer" not in name
+    )
+    before = {name: tensor.clone() for name, tensor in source.state_dict().items()}
+    target = ClassificationFeatureSelectionWrapper(
+        backbone=PrunedMobileNetV2(pruning_spec=spec, num_classes=200), lambda_coef=0.0,
+    )
+    transfer_gated_weights_to_structural(source, target)
+    assert not get_gumbel_modules(target)
+
+    # Independent reference slicing: do not call the production narrowing
+    # helper to form expected tensors. Check every weight and BN buffer.
+    checked = set()
+    for index, compact in enumerate(target.backbone.features[1:-1], 1):
+        full = source.backbone.features[index]
+        boundaries = spec.get(f"features.{index}", {})
+        mid = [c for c in range(full.hidden_dim) if c not in boundaries.get("mid", [])]
+        output = [c for c in range(full.oup) if c not in boundaries.get("output", [])]
+        original = full.branch.state_dict()
+        for name, actual in compact.branch.state_dict().items():
+            expected = original[name]
+            if expected.ndim and name.startswith(("expand.", "depthwise.")):
+                expected = expected[mid]
+            elif expected.ndim and name == "project.weight":
+                expected = expected[output][:, mid]
+            elif expected.ndim and name.startswith("project_bn."):
+                expected = expected[output]
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+            checked.add(f"backbone.features.{index}.branch.{name}")
+        assert compact.branch.depthwise[0].groups == len(mid)
+    for name, actual in target.state_dict().items():
+        if name in checked or name.endswith(("active_selection", "active_indices", "mid_active_indices")):
+            continue
+        torch.testing.assert_close(actual, before[name], rtol=0, atol=0)
+        checked.add(name)
+    expected_names = {
+        name for name in target.state_dict()
+        if not name.endswith(("active_selection", "active_indices", "mid_active_indices"))
+    }
+    assert checked == expected_names
+    assert target.backbone.pretrained_parameter_names == source.backbone.pretrained_parameter_names
+
+    source.eval()
+    target.eval()
+    with torch.no_grad():
+        x, y = torch.randn(2, 3, 64, 64), torch.tensor([0, 199])
+        torch.testing.assert_close(source(x, y).logits, target(x, y).logits,
+                                   rtol=2e-4, atol=2e-5)
+    for name, value in source.state_dict().items():
+        torch.testing.assert_close(value, before[name], rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("kwargs", [{"num_classes": 4}, {"stem_stride": 2}, {"width_mult": 0.5}])
 def test_mobile_handoff_rejects_incompatible_topology_before_any_copy(kwargs):
     source, target = _trained_source(), _compact(**kwargs)
@@ -125,6 +225,37 @@ def test_mobile_handoff_rejects_incompatible_topology_before_any_copy(kwargs):
         transfer_gated_weights_to_structural(source, target)
     for name, value in target.state_dict().items():
         torch.testing.assert_close(value, before[name], rtol=0, atol=0)
+
+
+def test_mobile_handoff_matches_final_mask_when_nonempty_floor_retains_a_closed_gate():
+    source = _trained_source()
+    source.set_gumbel_gate_modes(eval_gate_mode="deterministic_hard")
+    full = source.backbone.features[2]
+    with torch.no_grad():
+        full.mid_gumbel_layer.logits[:, 0].zero_()
+        full.mid_gumbel_layer.logits[:, 1].fill_(-4.0)
+        full.mid_gumbel_layer.logits[0, 1] = -2.0
+    dropped = list(range(1, full.hidden_dim))
+    apply_channel_mask(source, {"backbone.features.2.mid_gumbel_layer": dropped})
+    target = ClassificationFeatureSelectionWrapper(
+        backbone=PrunedMobileNetV2(
+            pruning_spec={"features.2": {"mid": dropped}},
+            num_classes=3, stem_stride=1, inverted_residual_setting=SETTING,
+        ), lambda_coef=0.0,
+    )
+    transfer_gated_weights_to_structural(source, target)
+    source.eval()
+    target.eval()
+    x = torch.randn(2, 8, 8, 8)
+    with torch.no_grad():
+        raw_hard_output = full(x)
+        actual = target.backbone.features[2](x)
+        # A retained floor channel is part of the final fixed mask even
+        # when its live posterior remains below the search threshold.
+        full.mid_gumbel_layer.set_gate_modes(eval_gate_mode="ones")
+        fixed_mask_output = full(x)
+    torch.testing.assert_close(actual, fixed_mask_output, rtol=2e-4, atol=2e-5)
+    assert (actual - raw_hard_output).abs().max() > 1e-5
 
 
 class SyntheticLoaders:
@@ -202,6 +333,9 @@ def _snapshot(source, mask, epoch):
             gate.logits[:, 1].fill_(4.0)
         for name, channels in mask.items():
             get_gumbel_modules(source)[name].logits[channels, 1] = -4.0
+            # Include an exact p(open)==0.5 boundary in public-driver tests:
+            # deterministic hard eval closes ties, and export must agree.
+            get_gumbel_modules(source)[name].logits[channels[0], 1] = 0.0
     metric = GumbelProbMetric(log_channel_zero_probs=True)
     metric.update(None, None, None, model=source)
     metrics = {"valid_" + name: value for name, value in metric.compute().items()}
