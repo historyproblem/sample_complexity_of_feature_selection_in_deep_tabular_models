@@ -1,4 +1,4 @@
-# Eight MobileNet pressure probes
+# Seven moderate MobileNet runs and one saturation probe
 
 Config: `configs/mobilenet_eight_aggressive.json`.
 Entry point: `scripts/run_mobilenet_eight.py`.
@@ -13,20 +13,30 @@ targets, removal quotas or size-based recovery filters are introduced.
 
 | Run | Initial lambda | Soft/hard validation gap, pp | Warmup | Auto target epoch | Earliest cap epoch if every update increases lambda |
 | --- | --- | --- | --- | --- | --- |
-| 1 | 0.1 | 10/15 | 5 | 10 | 13 |
-| 2 | 1 | 10/15 | 5 | 10 | 15 |
-| 3 | 0.1 | 20/30 | 5 | 10 | 13 |
-| 4 | 1 | 20/30 | 5 | 10 | 15 |
-| 5 | 0.1 | 35/50 | 5 | 10 | 13 |
-| 6 | 1 | 35/50 | 5 | 10 | 15 |
-| 7 | 1 | 60/80 | 2 | 6 | 10 |
+| 1 | 0.03 | 6/10 | 5 | 15 | 19 |
+| 2 | 0.1 | 6/10 | 5 | 15 | 20 |
+| 3 | 0.1 | 10/15 | 5 | 15 | 20 |
+| 4 | 0.1 | 6/10 | 10 | 20 | 25 |
+| 5 | 0.1 | 10/15 | 10 | 20 | 25 |
+| 6 | 0.1 | 6/10 | 15 | 25 | 30 |
+| 7 | 0.1 | 10/15 | 15 | 25 | 30 |
 | 8 | 1 | 99/100 | 0 | 1 | 2 |
 
-Runs1-6 compare two initial lambdas across three accuracy bands. Auto sizes the
-log step to reach lambda10at its target epoch if feedback always permits growth;
-its multiplier therefore depends on the initial lambda. Larger initial lambda
-does not imply a larger lambda throughout the entire search. Runs7/8 also move
-pressure earlier. All steps remain `auto`, updates occur every epoch, acc_window3,
+Revised on2026-12-01 at the user's request. Runs2/4/6 compare warmups5/10/15
+at the6/10pp band; runs3/5/7 do the same at10/15pp. Run1 is a lower-initial-lambda
+anchor. Four runs have longer warmups: two10-epoch and two15-epoch.
+
+For runs1-7, the auto-step target epoch is warmup+10, giving ten update slots
+after warmup. The step is calculated from each row, never set to a fixed value:
+ln(10/0.03)/10=0.580914 for run1 and ln(10/0.1)/10=0.460517 for runs2-7.
+Thus longer warmup shifts the growth curve later while keeping ten update slots
+to the automatic target. Lambda reaches10at that target only if every update
+allows growth. The cap-epoch column is also conditional; an update after
+epoch30does not affect the already finished search training. Adaptive warmup
+holds the initial lambda, not a zero regularization penalty, and the gates
+remain active. Run8's saturation settings are unchanged.
+
+All steps remain `auto`, updates occur every epoch, acc_window3,
 lambda bounds1e-8to80, no booster, no gate reopening and no intermediate recovery.
 
 Common gate/optimizer recipe matches the current aggressive MobileNet profile:
@@ -55,10 +65,12 @@ completed fit are still necessary. Size and recovery accuracy are not promised.
 
 Offline preflight composed all16stage configurations and simulated the actual
 controller with the accepted reference and both zero and perfect accuracy.
-The last row stays clipped even for zero accuracy.24targeted tests pass,
-covering pairwise orchestration, incremental results after failure, completed
-reuse, separate search/recovery commands, old six-result behavior and the cap
-trajectory. No real-data or GPU training was launched by the agent.
+The last row stays clipped even for zero accuracy. The unchanged runner's
+regression suite previously passed24tests covering pairwise orchestration,
+incremental results after failure, completed reuse, separate search/recovery
+commands, old six-result behavior and the cap trajectory. The revised moderate
+grid was checked by composing16configs and simulating the actual controller;
+no additional test suite or real-data/GPU training was run for this config edit.
 
 ## Server checkout and launch
 
@@ -84,7 +96,7 @@ mkdir -p outputs/logs
 nohup .venv/bin/python -u scripts/run_mobilenet_eight.py \
   --config configs/mobilenet_eight_aggressive.json \
   --baseline-archive outputs/baselines/mobilenet_baseline_partial.tar.gz \
-  > outputs/logs/mobilenet_eight_aggressive_20261201.log 2>&1 < /dev/null &
+  > outputs/logs/mobilenet_eight_moderate_warmup_20261201.log 2>&1 < /dev/null &
 ```
 
 Default data is `data/tiny-imagenet-200`; use `--data-root` or
@@ -94,7 +106,10 @@ data/GPU/reference access. `--stage search` runs all eight searches only;
 
 ## Intermediate results
 
-Output: `outputs/runs/mobilenet_eight_aggressive_20261201`.
+Output: `outputs/runs/mobilenet_eight_moderate_warmup_20261201`.
+This new output keeps the previous stronger cohort's artifacts separate; the
+old manifest remains reproducible at commit6598c61. Do not reuse the previous
+cohort output with changed settings.
 `comparison.csv`/`.json` retain eight rows and update after every stage; each
 complete pair supplies a physical model's validation and official test result.
 Rows include soft/hard gap values, initial lambda, final source lambda and
