@@ -1,0 +1,66 @@
+# @package _global_
+# Earlier regularization pressure with matching forward and export decisions.
+defaults:
+  - /experiment/mobilenetv2_single_pass_weight_handoff
+  - _self_
+
+model:
+  lambda_coef: 0.1
+  gumbel_init_mode: paper
+  entropy_regularization: disabled
+  entropy_regularization_coef: 0.0
+  criterion:
+    label_smoothing: 0.0
+  backbone:
+    block:
+      gate_internal_width: true
+      train_gate_mode: gumbel_hard
+      eval_gate_mode: deterministic_hard
+      gate_threshold: 0.5
+
+training_arguments:
+  num_epochs: 30
+  adaptive_lambda:
+    enabled: true
+    warmup_epochs: 3
+    update_every_epochs: 1
+    acc_window: 3
+    log_step_init: auto
+    # With uninterrupted increases, lambda reaches 10 after epoch 15.
+    # This sizes the step; accuracy feedback continues through epoch 30.
+    auto_log_step_epoch_fraction: 0.5
+    adaptive_log_step_enabled: false
+    soft_drop: 0.06
+    hard_drop: 0.10
+    baseline_history_dir: ${hydra:runtime.cwd}/outputs/baselines/mobilenet_validation_reference
+    allow_baseline_generation: false
+    recovery:
+      enabled: false
+  batchnorm_recalibration:
+    enabled: false
+
+scheduler:
+  T_max: 30
+
+cyclic_channel_pruning:
+  max_cycles: 1
+  gumbel_epochs: 30
+  recovery_epochs: 15
+  final_epochs: 15
+  drop_mode: threshold
+  g_prob_threshold: 0.5
+  threshold_max_param_fraction: null
+  channel_selection: handoff_checkpoint
+  weight_handoff:
+    enabled: true
+    checkpoint_name: last.pt
+  recovery_batchnorm_recalibration:
+    enabled: false
+    num_batches: 200
+
+mlflow:
+  enabled: false
+  run_name: mobilenet_aggressive_l1em1_s30_r15_thr05
+run_history:
+  root_dir: outputs/runs/mobilenet_handoff_aggressive_thr05_20261130
+  run_name: mobilenet_aggressive_l1em1_s30_r15_thr05

@@ -2,6 +2,8 @@
 
 For the six-result20+25/30+15 and BN cohort, see
 [the batch runner instructions](mobilenet_six_handoff.md).
+For a new search with stronger initial lambda, earlier adaptation and both
+thresholds0.5, see [the aggressive profile](mobilenet_aggressive_handoff.md).
 
 `feature/mobilenet-weight-handoff` supports one gated search followed by one
 physically compact recovery. Only search-to-recovery transfer is implemented;
