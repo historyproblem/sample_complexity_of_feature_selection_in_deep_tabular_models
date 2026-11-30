@@ -1,4 +1,4 @@
-"""Four shared MobileNet searches and six trained-weight recoveries, no size gates."""
+"""MobileNet search/recovery cohorts with reusable stages and no size gates."""
 from __future__ import annotations
 
 import argparse
@@ -49,6 +49,8 @@ def load_manifest(path=DEFAULT_CONFIG):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     require(set(data) == {"version", "experiment", "output", "data", "reference_archive",
                           "common", "searches", "runs"}, "Unknown or missing cohort fields")
+    if data["version"] == 2:
+        return validate_eight_manifest(data)
     require(data["version"] == 1 and data["experiment"] == "mobilenetv2_single_pass_weight_handoff",
             "Unsupported cohort version or base experiment")
     common = data["common"]
@@ -79,11 +81,49 @@ def load_manifest(path=DEFAULT_CONFIG):
     return data
 
 
+def validate_eight_manifest(data):
+    require(data["experiment"] == "mobilenetv2_single_pass_weight_handoff_aggressive",
+            "Eight-run cohort requires the ResNet-style aggressive profile")
+    common = data["common"]
+    require(set(common) == {"seed", "gate_threshold", "mask_threshold", "bn_batches", "lambda_max"},
+            "Unknown eight-run common settings")
+    require(common["gate_threshold"] == common["mask_threshold"] == 0.5,
+            "Eight-run thresholds must be0.5")
+    require(type(common["bn_batches"]) is int and common["bn_batches"] > 0, "Invalid BN batch count")
+    require(common["lambda_max"] == 80, "Eight-run lambda cutoff must be80")
+    searches, runs = data["searches"], data["runs"]
+    require(len(searches) == len(runs) == 8, "Expected eight independent search/recovery pairs")
+    for spec in searches:
+        require(set(spec) == {"id", "lambda_init", "search_epochs", "recovery_epochs", "warmup_epochs",
+                              "soft_drop", "hard_drop", "auto_log_step_epoch_fraction"}, "Unknown search settings")
+        require(spec["id"] not in {"", ".", ".."} and Path(spec["id"]).name == spec["id"], "Invalid search id")
+        require(math.isfinite(spec["lambda_init"]) and 0 < spec["lambda_init"] < 10, "Invalid initial lambda")
+        require((spec["search_epochs"], spec["recovery_epochs"]) == (30, 15), "Expected30+15epochs")
+        require(type(spec["warmup_epochs"]) is int and 0 <= spec["warmup_epochs"] < 30, "Invalid warmup")
+        require(0 <= spec["soft_drop"] < spec["hard_drop"] <= 1, "Invalid accuracy band")
+        fraction = spec["auto_log_step_epoch_fraction"]
+        require(math.isfinite(fraction) and 0 < fraction <= 1
+                and math.floor(30 * fraction - spec["warmup_epochs"]) > 0, "Invalid auto-step horizon")
+    ids = {spec["id"] for spec in searches}
+    require(len(ids) == 8, "Duplicate search id")
+    signatures = {tuple(spec[key] for key in ("lambda_init", "soft_drop", "hard_drop", "warmup_epochs",
+                                              "auto_log_step_epoch_fraction")) for spec in searches}
+    require(len(signatures) == 8, "Duplicate search configuration")
+    for run in runs:
+        require(set(run) == {"id", "search", "bn"}, "Unknown recovery settings")
+        require(run["id"] not in {"", ".", ".."} and Path(run["id"]).name == run["id"], "Invalid recovery id")
+        require(run["search"] in ids and type(run["bn"]) is bool, "Invalid recovery source or BN flag")
+    require(len({run["id"] for run in runs}) == 8 and {run["search"] for run in runs} == ids,
+            "Each of the eight independent searches needs one recovery")
+    return data
+
+
 def build_plan(manifest, *, output=None, data_root=None, reference=None, device="cuda:0", repo_root=ROOT):
     manifest = deepcopy(manifest)
     output = Path(output or repo_root / manifest["output"]).resolve()
     data_root = Path(data_root or repo_root / manifest["data"]).resolve()
-    code = {name: sha256_file(repo_root / name) for name in CODE_FILES}
+    files = CODE_FILES + (("scripts/run_mobilenet_eight.py",) if manifest["version"] == 2 else ())
+    code = {name: sha256_file(repo_root / name) for name in files}
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_root, text=True).strip()
     identity = {"manifest": manifest, "code": code, "reference": reference,
                 "output": str(output), "data": str(data_root), "device": device, "commit": commit}
@@ -104,7 +144,8 @@ def compose_configs(plan):
                 overrides = [
                     "experiment=" + manifest["experiment"],
                     f"seed={common['seed']}", f"device={plan['device']}",
-                    f"model.lambda_coef={spec['lambda_init']}", "model.gumbel_init_mode=paper",
+                    f"model.lambda_coef={spec['lambda_init']}",
+                    "model.gumbel_init_mode=" + ("paper_resnet50" if manifest["version"] == 2 else "paper"),
                     f"model.backbone.block.gate_threshold={common['gate_threshold']}",
                     f"cyclic_channel_pruning.g_prob_threshold={common['mask_threshold']}",
                     "cyclic_channel_pruning.weight_handoff.checkpoint_name=last.pt",
@@ -114,8 +155,8 @@ def compose_configs(plan):
                     f"training_arguments.num_epochs={spec['search_epochs']}",
                     f"scheduler.T_max={spec['search_epochs']}",
                     f"training_arguments.adaptive_lambda.warmup_epochs={spec['warmup_epochs']}",
-                    f"training_arguments.adaptive_lambda.soft_drop={common['soft_drop']}",
-                    f"training_arguments.adaptive_lambda.hard_drop={common['hard_drop']}",
+                    f"training_arguments.adaptive_lambda.soft_drop={spec.get('soft_drop', common.get('soft_drop'))}",
+                    f"training_arguments.adaptive_lambda.hard_drop={spec.get('hard_drop', common.get('hard_drop'))}",
                     "training_arguments.adaptive_lambda.baseline_history_dir=" + json.dumps(str(Path(plan["output"]) / "reference")),
                     "dataloaders.path_to_data=" + json.dumps(plan["data"]),
                     f"dataloaders.seed={common['seed']}", f"dataloaders.loader_seed={common['seed']}",
@@ -123,6 +164,11 @@ def compose_configs(plan):
                     "cyclic_channel_pruning.recovery_batchnorm_recalibration.enabled=" + str(item.get("bn", False)).lower(),
                     f"cyclic_channel_pruning.recovery_batchnorm_recalibration.num_batches={common['bn_batches']}",
                 ]
+                if manifest["version"] == 2:
+                    overrides += [
+                        f"training_arguments.adaptive_lambda.lambda_max={common['lambda_max']}",
+                        f"training_arguments.adaptive_lambda.auto_log_step_epoch_fraction={spec['auto_log_step_epoch_fraction']}",
+                    ]
                 cfg = compose(config_name="cyclic_channel_train", overrides=overrides)
                 cfg.run_history.run_name = cfg.mlflow.run_name = item["id"]
                 configs[kind][item["id"]] = OmegaConf.create(OmegaConf.to_container(cfg, resolve=True))
@@ -236,7 +282,7 @@ def execute_plan(plan, configs, *, stage="all", trainer=None):
             cached[(kind, item["id"])] = existing_stage(plan, kind, item["id"])
     if stage == "recover":
         require(all(cached[("search", item["id"])] is not None for item in manifest["searches"]),
-                "Recovery requires all four completed searches")
+                "Recovery requires all planned completed searches")
     state = {"status": "running", "searches": {}, "recoveries": {}}
     for (kind, identifier), result in cached.items():
         if result is not None:
@@ -251,6 +297,11 @@ def execute_plan(plan, configs, *, stage="all", trainer=None):
             rows.append({"run": index, "id": item["id"], "status": result.get("status", "pending"),
                 "lambda_init": spec["lambda_init"], "search_epochs": spec["search_epochs"],
                 "recovery_epochs": spec["recovery_epochs"], "warmup_epochs": spec["warmup_epochs"],
+                "soft_drop": spec.get("soft_drop", manifest["common"].get("soft_drop")),
+                "hard_drop": spec.get("hard_drop", manifest["common"].get("hard_drop")),
+                "lambda_cutoff": manifest["common"].get("lambda_max"),
+                "source_lambda_final": source.get("lambda_final"),
+                "source_lambda_at_cutoff": source.get("lambda_at_cutoff"),
                 "bn_enabled": item["bn"], "bn_batches_requested": manifest["common"]["bn_batches"] if item["bn"] else 0,
                 "bn_batches_processed": result.get("bn_batches_processed"),
                 "bn_examples_processed": result.get("bn_examples_processed"),
@@ -295,6 +346,13 @@ def execute_plan(plan, configs, *, stage="all", trainer=None):
                           "source_epoch": checked["selection"]["epoch"],
                           "source_checkpoint_sha256": checked["selection"]["checkpoint_sha256"],
                           "mask_sha256": checked["mask_sha256"]}
+                held = checked["selection"].get("held_adaptive_lambda_state") or {}
+                log_lambda = held.get("runtime", {}).get("log_lambda")
+                if log_lambda is not None:
+                    result["lambda_final"] = math.exp(float(log_lambda))
+                    cutoff = manifest["common"].get("lambda_max")
+                    if cutoff is not None:
+                        result["lambda_at_cutoff"] = math.isclose(result["lambda_final"], cutoff)
                 artifacts = [directory / "single_pass_search.json"]
             else:
                 source_root = stage_directory(plan, "search", item["search"])
@@ -339,10 +397,18 @@ def execute_plan(plan, configs, *, stage="all", trainer=None):
             raise
 
     report()
-    if stage != "recover":
+    if stage == "all" and manifest["version"] == 2:
+        # Complete each independent model before moving to the next pressure
+        # level, so intermediate comparison rows arrive after every recovery.
         for item in manifest["searches"]:
             run_stage("search", item)
-    if stage != "search":
+            for recovery in manifest["runs"]:
+                if recovery["search"] == item["id"]:
+                    run_stage("recovery", recovery)
+    elif stage != "recover":
+        for item in manifest["searches"]:
+            run_stage("search", item)
+    if stage == "recover" or (stage == "all" and manifest["version"] == 1):
         for item in manifest["runs"]:
             run_stage("recovery", item)
     state["status"] = "searches_completed" if stage == "search" else "completed"
@@ -350,9 +416,9 @@ def execute_plan(plan, configs, *, stage="all", trainer=None):
     return json.loads((Path(plan["output"]) / "comparison.json").read_text())
 
 
-def main(argv=None):
+def main(argv=None, *, default_config=DEFAULT_CONFIG):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument("--config", type=Path, default=default_config)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--data-root", type=Path)
     parser.add_argument("--baseline-archive", type=Path)
@@ -396,7 +462,8 @@ def main(argv=None):
                 for kind, items in (("search", manifest["searches"]), ("recovery", manifest["runs"])):
                     for item in items:
                         existing_stage(plan, kind, item["id"])
-                print("Ready:4 searches,6 recoveries,45 epochs/model; all sizes will run", flush=True)
+                print(f"Ready:{len(manifest['searches'])} searches,{len(manifest['runs'])} recoveries,"
+                      "45 epochs/model; all sizes will run", flush=True)
                 return 0
             result = execute_plan(plan, configs, stage=args.stage)
             print(f"Finished: {result['status']}; results={Path(plan['output']) / 'comparison.csv'}", flush=True)
