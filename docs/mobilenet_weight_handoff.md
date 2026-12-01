@@ -162,3 +162,28 @@ per-thread CPU log. Linux/container permissions can forbid reading another
 process's memory. Such failures are recorded in the archive while CPU counters
 are still collected; the script does not change permissions or start another
 training process. It never signals the target process.
+
+## CPU preprocessing thread probe
+
+Compare the current search's train/validation transforms with 12, 4 and 1 CPU
+threads, without constructing a model or executing optimizer updates:
+
+```bash
+git fetch origin
+git show origin/feature/mobilenet-weight-handoff:scripts/benchmark_mobilenet_preprocessing.py > /tmp/benchmark_mobilenet_preprocessing.py
+.venv/bin/python /tmp/benchmark_mobilenet_preprocessing.py
+```
+
+The probe reads the newest `mobilenet_gap99_100_*` search's resolved config;
+`--config` selects another existing resolved config and `--data-root` overrides
+its dataset path. It uses a fixed random subset of 256 training images, decoded
+before timing, and measures both actual transform pipelines plus tensor
+stacking at batch 128. Each thread setting runs in a fresh process with matching
+OpenMP/MKL/OpenBLAS settings. The default is two repeats per pipeline; `--threads`,
+`--images`, `--batch-size` and `--repeats` control this bounded CPU-only probe.
+
+The result JSON in `outputs/diagnostics` includes UTC timestamps, source-config
+and selected-path hashes, package versions, actual thread counts and preparation
+throughput. Background training can affect the measurements. The rates exclude
+JPEG decoding, disk reads, pinning and model execution, and are not epoch-time
+predictions. No GPU work, DataLoader workers or shared-memory queues are used.
