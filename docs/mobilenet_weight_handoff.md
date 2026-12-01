@@ -131,3 +131,34 @@ writes. Use the phase events when investigating persistence overhead.
 An already running Python process keeps its previously loaded code. These
 timestamps become available in subsequent launches using the updated source;
 updating the checkout does not instrument the existing process.
+
+## CPU profile of a running search
+
+Collect two minutes of per-thread CPU activity and Python stack samples:
+
+```bash
+git fetch origin
+git show origin/feature/mobilenet-weight-handoff:scripts/profile_mobilenet_cpu.sh > /tmp/profile_mobilenet_cpu.sh
+bash /tmp/profile_mobilenet_cpu.sh
+```
+
+The standalone script runs from the repository root and finds the single live
+aggressive MobileNet cyclic CLI process. Set `CPU_PROFILE_PID` to select an
+explicit PID when necessary, and `CPU_PROFILE_SECONDS` to change the duration
+(default 120, maximum 3600). Fetching the script does not change the running
+checkout's HEAD or source files.
+
+The output is one timestamped archive under `outputs/diagnostics`. It includes
+UTC observation times, thread activity from `top -H`, CPU quota/pressure
+counters, the main thread's scheduler counters and, when permitted, a
+`python.speedscope.json` stack profile. An existing `py-spy` is reused; otherwise
+its binary wheel is installed without dependencies into a fresh `/tmp`
+directory. The repository virtual environment is not modified.
+
+Stack sampling uses `--nonblocking --idle --threads` at 50 Hz. Idle stacks help
+locate waits; their sample weights are not CPU-utilization percentages. This
+mode does not collect native C++ worker-thread stacks, so combine it with the
+per-thread CPU log. Linux/container permissions can forbid reading another
+process's memory. Such failures are recorded in the archive while CPU counters
+are still collected; the script does not change permissions or start another
+training process. It never signals the target process.
