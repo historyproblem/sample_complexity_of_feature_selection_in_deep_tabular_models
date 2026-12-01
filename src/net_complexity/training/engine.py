@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import csv
+import json
 import math
 from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from time import perf_counter
 
@@ -1323,6 +1325,7 @@ def _build_epoch_log_line(
     parts.extend(
         [
             f"Epoch {epoch}/{total_epochs}",
+            f"timestamp_utc={datetime.now(timezone.utc).isoformat(timespec='milliseconds')}",
             f"train_loss={_format_metric(train_metrics.get('train_loss', train_metrics.get('train_ce_loss')))}",
             f"val_loss={_format_metric(valid_metrics.get('valid_loss', valid_metrics.get('valid_ce_loss')))}",
             f"val_acc={_format_metric(valid_metrics.get('valid_accuracy'))}",
@@ -1872,6 +1875,33 @@ def train_epoch(model,
     return {key: value / num_batches for key, value in grad_norm_sums.items()}
 
 
+def _log_training_phase(
+    epoch: int,
+    total_epochs: int,
+    phase: str,
+    event: str,
+    run_history: RunHistory | None,
+    duration_sec: float | None = None,
+) -> None:
+    record = {
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+        "epoch": epoch,
+        "total_epochs": total_epochs,
+        "phase": phase,
+        "event": event,
+    }
+    if duration_sec is not None:
+        record["duration_sec"] = float(duration_sec)
+    print(
+        "Training phase | " + " | ".join(f"{key}={value}" for key, value in record.items()),
+        flush=True,
+    )
+    run_dir = getattr(run_history, "run_dir", None)
+    if run_dir is not None:
+        with (Path(run_dir) / "phase_events.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record) + "\n")
+
+
 def train(model: nn.Module,
           optimizer: torch.optim.Optimizer,
           scheduler_state: SchedulerState | None,
@@ -2022,6 +2052,7 @@ def train(model: nn.Module,
         epoch_started_at = perf_counter()
 
         train_started_at = perf_counter()
+        _log_training_phase(epoch_num, total_epochs, "train", "start", run_history)
 
         gradient_norm_logger = (
             GradientNormLogger(
@@ -2053,8 +2084,10 @@ def train(model: nn.Module,
         if adaptive_lambda is not None:
             training_ledger["search_epochs_consumed"] += 1
         train_time = perf_counter() - train_started_at
+        _log_training_phase(epoch_num, total_epochs, "train", "end", run_history, train_time)
 
         valid_started_at = perf_counter()
+        _log_training_phase(epoch_num, total_epochs, "validation", "start", run_history)
         evaluate(
             model,
             dataloaders.valid_dataloader,
@@ -2067,6 +2100,9 @@ def train(model: nn.Module,
             progress_context=progress_context,
         )
         valid_time = perf_counter() - valid_started_at
+        _log_training_phase(epoch_num, total_epochs, "validation", "end", run_history, valid_time)
+        post_epoch_started_at = perf_counter()
+        _log_training_phase(epoch_num, total_epochs, "post_epoch", "start", run_history)
 
         train_metrics = dict(metrics.train_metrics.compute())
         if gradient_norm_logger is not None:
@@ -2305,6 +2341,10 @@ def train(model: nn.Module,
                 f"consecutive_epochs={collapse_detected.consecutive_epochs}"
             )
 
+        _log_training_phase(
+            epoch_num, total_epochs, "post_epoch", "end", run_history,
+            perf_counter() - post_epoch_started_at,
+        )
         epoch_time = perf_counter() - epoch_started_at
         print(
             _build_epoch_log_line(

@@ -110,3 +110,24 @@ ungated recovery does not regularize gates or run an adaptive controller.
 The optional calibration result records its actual batch/example counts and
 `position: before_training`. Search and recovery keep `best.pt` and `last.pt`;
 the handoff does not delete checkpoints.
+
+## Phase timestamps
+
+Every epoch prints UTC timestamps with an explicit `+00:00` offset for the
+start and end of training, validation and post-epoch work. Post-epoch work
+includes metric aggregation, controller decisions, checkpoints, history
+writes and callbacks. The final `Epoch ...` line also includes `timestamp_utc`.
+Each RunHistory directory contains the same phase events in
+`phase_events.jsonl`; completed phases include their wall duration in seconds.
+These markers let GPU monitoring samples be matched to the active phase.
+
+The events describe host phase boundaries. They do not add CUDA synchronization
+or measure data loading, forward and backward separately. The existing
+`train_time_sec` and `valid_time_sec` fields remain in `history.csv`.
+Its `epoch_time_sec` snapshot precedes the final checkpoint/history writes;
+the console epoch duration and post-epoch end event are recorded after those
+writes. Use the phase events when investigating persistence overhead.
+
+An already running Python process keeps its previously loaded code. These
+timestamps become available in subsequent launches using the updated source;
+updating the checkout does not instrument the existing process.
