@@ -1,0 +1,21 @@
+# Frozen ResNet-50 after hard_4pp/inherited recovery. All paths are relative to the repository root.
+checkpoint: outputs/runs/pruning_stochastic_inheritance_small4_20261202/hard_4pp/internal/recovery/inherited/deployment.pt
+data: data
+output_root: outputs/benchmarks/resnet50_small4_inference
+common_args: [--device, cuda, --precision, fp32, --warmup, 8, --steps, 24, --repeats, 5, --quality-samples, 0]
+
+# First measure both eager baselines, then change one runtime option per comparison.
+runs:
+  eager_b1:
+    args: [--batch-sizes, 1, --workers, 0]
+  eager_b128:
+    args: [--batch-sizes, 128, --workers, 2]
+  channels_last_b1:
+    compare_to: eager_b1
+    args: [--batch-sizes, 1, --workers, 0, --channels-last]
+  channels_last_b128:
+    compare_to: eager_b128
+    args: [--batch-sizes, 128, --workers, 2, --channels-last]
+  compiled_b1:
+    compare_to: eager_b1
+    args: [--batch-sizes, 1, --workers, 0, --compile, --compile-mode, reduce-overhead]

@@ -44,6 +44,18 @@ git fetch origin feature/resnet50-deployment-benchmark && (set -o pipefail; git 
 
 SHA-256 локального checkpoint — `7ab27e43ad8be33c53554cb9e9eb5e1acabe9e60fe3525baff3d763e5de28f3d`. Аргументы воспроизведения — `--device cpu --workers 0 --threads 4 --batch-sizes 1 128 --warmup 3 --steps 8 --repeats 3`. Для парного запуска добавлены `--channels-last` и `--baseline` с путём к первому `benchmark.json`.
 
+## Готовый конфиг для small4
+
+В свободное окно после checkout ветки и установки зависимостей запустите весь профиль из корня серверного клона. Конфиг `configs/evaluation/resnet50_small4_inference.yaml` выбирает `hard_4pp/internal/recovery/inherited/deployment.pt` и полную validation на 5 000 изображениях.
+
+```bash
+.venv/bin/python scripts/run_resnet_inference_benchmark.py --config configs/evaluation/resnet50_small4_inference.yaml
+```
+
+Сначала выполняются два базовых замера строгого FP32 с обычным порядком расположения данных (`contiguous`), при батчах 1 и 128. Затем для каждой формы проверяется `channels_last`, а для батча 1 отдельно — `torch.compile(mode="reduce-overhead")` в исходном `contiguous`. В паре одинаковы checkpoint, изображения, precision, число workers и параметры измерения. Для батча 1 установлено 0 workers, для 128 — 2. Для каждого режима заданы 8 прогревочных вызовов, 24 батча на проход и 5 повторов. Результат `torch.compile` зависит от устройства и установленного компилятора. Затраты на первый вызов и прогрев сохранены отдельно от времени инференса. Каждый режим стартует в отдельном Python-процессе.
+
+Каждый запуск создаёт каталог `outputs/benchmarks/resnet50_small4_inference/<UTC>/` с копией конфига и подкаталогами `eager_b1`, `eager_b128`, `channels_last_b1`, `channels_last_b128`, `compiled_b1`. В каждом завершённом подкаталоге сохраняются `benchmark.json` со всеми повторами и `results.md` с таблицей. Если последний режим упадёт при компиляции, результаты предыдущих четырёх останутся в этом каталоге. Флаг `--dry-run` печатает все команды без замеров. Если `hard_4pp` ещё не завершил recovery, путь к другому завершённому `deployment.pt` можно передать один раз через `--checkpoint` для всей серии.
+
 ## Базовый замер на сервере
 
 Выполните этот блок в свободное окно после завершения очереди. Он переключает код и устанавливает зависимости в `.venv`. Для первого замера выбран `hard_4pp/inherited` по порядку запуска. Если очередь ещё не выпустила этот артефакт, в свободное окно можно явно выбрать уже завершённый `outputs/runs/pruning_stochastic_inheritance4_20261201/compact_7m/internal/recovery/inherited/deployment.pt` и использовать этот же файл во всех сравнениях.
