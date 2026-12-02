@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import time
+import traceback
 
 import yaml
 from omegaconf import OmegaConf
@@ -23,6 +24,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 from launch_pruning_ablations import inspect_search
 from pruning_recovery_matrix import SOURCE_FILES, canonical, digest, object_hash, read_json, require, write_json
+from net_complexity.training.one_shot_progress import progress_profile
 from net_complexity.training.one_shot_pruning_config import compose_config, validate_config, validate_inputs
 
 DEFAULT_CONFIG = ROOT / "configs/experiment/pruning_v3/stochastic_st_followup5.yaml"
@@ -334,8 +336,9 @@ def run_searches(study, cells, output, bounded):
                       f"log_step={timing['resolved_log_step']:.9g}; update_factor={timing['lambda_update_factor']:.6g}", flush=True)
             if cell["review"] is None:
                 print(f"[search-only] {row['id']}: new stochastic-ST search60; recovery deferred", flush=True)
-                run_one_shot_pruning(config, cell["source"], search_only=True,
-                                     keep_epoch_checkpoints=False, bounded_checkpoints=bounded)
+                with progress_profile(row["id"]):
+                    run_one_shot_pruning(config, cell["source"], search_only=True,
+                                         keep_epoch_checkpoints=False, bounded_checkpoints=bounded)
             else:
                 print(f"[search-only] {row['id']}: reusing completed search; no training repeated", flush=True)
             review = review_source(cell["source"], config, study, row, from_old_queue=False)
@@ -461,18 +464,20 @@ def execute(study, args):
                     if cell["review"] is None:
                         require(study["protocol"] not in RECOVERY_PROTOCOLS, "Recovery-only cannot start a new search")
                         print(f"[followup] {row['id']}: new stochastic-ST search60", flush=True)
-                        run_one_shot_pruning(config, cell["source"], search_only=True,
-                                             **({"bounded_checkpoints": True, "keep_epoch_checkpoints": False} if bounded else {}))
+                        with progress_profile(row["id"]):
+                            run_one_shot_pruning(config, cell["source"], search_only=True,
+                                                 **({"bounded_checkpoints": True, "keep_epoch_checkpoints": False} if bounded else {}))
                         cell["review"] = review_source(cell["source"], config, study, row, from_old_queue=False)
                     else:
                         require(review_source(cell["source"], config, study, row,
                                               from_old_queue=cell["existing"] and study["protocol"] == PROTOCOL)
                                 == cell["review"], "Source changed after all-source preflight")
                     print(f"[followup] {row['id']}: {'/'.join(branches)} recovery90 each, parameters={cell['review']['physical_parameters']:,}; no search rerun", flush=True)
-                    run_one_shot_pruning(config, cell["output"], reuse_search_from=cell["source"],
-                                         keep_epoch_checkpoints=args.keep_epoch_checkpoints,
-                                         frozen_deployment_callback=tester.callback(config),
-                                         **({"bounded_checkpoints": True} if bounded else {}))
+                    with progress_profile(row["id"]):
+                        run_one_shot_pruning(config, cell["output"], reuse_search_from=cell["source"],
+                                             keep_epoch_checkpoints=args.keep_epoch_checkpoints,
+                                             frozen_deployment_callback=tester.callback(config),
+                                             **({"bounded_checkpoints": True} if bounded else {}))
                     check_completed(cell["output"], config, cell["review"], branches)
                 if len(branches) > 1:
                     state["completed_architectures"].append(row["id"])
@@ -504,6 +509,7 @@ def main(argv=None):
     try:
         return execute(load_study(args.config), args)
     except (FileNotFoundError, FileExistsError, ValueError) as exc:
+        traceback.print_exc()
         parser.exit(2, f"Followup blocked: {exc}\n")
 
 

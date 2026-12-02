@@ -1,8 +1,9 @@
 """Fresh 60+90 stochastic-ST models, bounded weights cache and official test."""
 import argparse
-from contextlib import nullcontext
+import os
 from pathlib import Path
 import shutil
+import traceback
 import uuid
 
 from launch_pruning_ablations import restore_reference
@@ -63,7 +64,8 @@ def main(argv=None, *, default_config=DEFAULT_CONFIG, default_stage="run"):
     parser.add_argument("--device")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--verbose-progress", action="store_true",
-                        help="Restore 15-second heartbeats and detailed duplicate epoch progress for E1")
+                        help="Show ledger counters on the epoch line and detailed test progress (15-second heartbeat by default)")
+    parser.add_argument("--heartbeat-seconds", type=float, help="Override the console heartbeat interval")
     args = parser.parse_args(argv)
     args.skip_wait, args.keep_epoch_checkpoints = True, False
     try:
@@ -73,7 +75,8 @@ def main(argv=None, *, default_config=DEFAULT_CONFIG, default_stage="run"):
         queue.require(study["protocol"] != queue.TIMING12_PROTOCOL or args.stage in {"search", "inspect"},
                       "Timing12 is search-only; recovery/test require a separate explicit launch")
         compact = study["protocol"] == queue.INHERITANCE4_PROTOCOL and not args.verbose_progress
-        with progress_style(heartbeat_seconds=120, detailed_epochs=False) if compact else nullcontext():
+        interval = args.heartbeat_seconds if args.heartbeat_seconds is not None else (120 if compact else 15)
+        with progress_style(heartbeat_seconds=interval, detailed_epochs=not compact):
             if not args.dry_run and args.stage != "test":
                 prepare_reference(study, args)
             if study["protocol"] == queue.INHERITANCE4_PROTOCOL and not args.dry_run and args.stage in {"run", "search"}:
@@ -82,12 +85,15 @@ def main(argv=None, *, default_config=DEFAULT_CONFIG, default_stage="run"):
                 print(f"[runtime] torch_cpu_threads={torch.get_num_threads()}; "
                       f"torch_interop_threads={torch.get_num_interop_threads()}; "
                       f"dataloader_workers_requested={config.dataloaders.num_workers}; "
-                      f"console_progress={'compact' if compact else 'verbose'}", flush=True)
+                      f"pid={os.getpid()}; device_requested={config.device}; "
+                      f"torch={torch.__version__}; cuda_build={torch.version.cuda}; "
+                      f"heartbeat_seconds={interval:g}; console_progress={'compact' if compact else 'verbose'}", flush=True)
             result = queue.execute(study, args)
         if args.stage == "inspect" and not args.dry_run:
             print(f"{len(study['searches'])} fresh-run recipes and immutable inputs verified; no model training started", flush=True)
         return result
     except (FileNotFoundError, FileExistsError, ValueError) as exc:
+        traceback.print_exc()
         parser.exit(2, f"Fresh-run queue blocked: {exc}\n")
 
 

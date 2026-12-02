@@ -1,6 +1,8 @@
 """Official frozen test immediately after each completed stochastic-ST recovery."""
 from pathlib import Path
 import json
+import sys
+import traceback
 
 import numpy as np
 from omegaconf import OmegaConf
@@ -9,6 +11,7 @@ import torch
 import evaluate_one_shot_pruning_test as evaluation
 from net_complexity.models.pruning_budget import gates
 from net_complexity.training.interruption import TrainingInterrupted
+from net_complexity.training.one_shot_progress import detailed_progress, phase_progress
 from net_complexity.training.pruning_measurement import isolated_diagnostic_rng, state_hash, write_json
 
 
@@ -41,9 +44,10 @@ class DeploymentTests:
                 raise
             except Exception as exc:
                 job = Path(run_dir).parent.parent.name + "__" + branch["branch"]
+                print(f"[official-test] {job} failed; recovery continues; retry with --stage test", file=sys.stderr, flush=True)
+                traceback.print_exc()
                 self.report["errors"][job] = f"{type(exc).__name__}: {exc}"
                 self.save()
-                print(f"[official-test] {job}: failed ({exc}); recovery continues; retry with --stage test", flush=True)
             finally:
                 model.cpu()
         return completed
@@ -98,17 +102,21 @@ class DeploymentTests:
             require(evaluation.file_hash(self.output / previous[0]["predictions"])
                     == previous[0]["predictions_sha256"], "Prior test predictions changed")
             self.report["errors"].pop(job, None)
+            print(f"[official-test] {job}: reused verified predictions; test={previous[0]['test']['accuracy']:.2%}", flush=True)
             return previous[0]
         device = self.device or str(config.device)
         # Test loader construction/iteration must not advance later training RNGs.
-        with isolated_diagnostic_rng():
+        with phase_progress("official-test", f"frozen CIFAR-10 test for {job} on {device}"), isolated_diagnostic_rng():
             if self.loader is None:
                 self.loader, self.dataset = evaluation.frozen.build_test_loader(
                     config.dataloaders.path_to_data, 128, int(config.dataloaders.num_workers), device, False)
+                print(f"[official-test] {job}: device={device} batch_size={self.loader.batch_size} "
+                      f"workers={self.loader.num_workers} pin_memory={self.loader.pin_memory}", flush=True)
             require(self.dataset["dataset"] == "CIFAR10" and self.dataset["split"] == "official_test"
                     and self.dataset["example_count"] == 10000, "Expected the full official CIFAR-10 test split")
             require("dataset" not in self.report or self.report["dataset"] == self.dataset, "Official test dataset changed")
-            metrics, arrays = evaluation.frozen.evaluate_fixed(model, self.loader, device, job=job)
+            metrics, arrays = evaluation.frozen.evaluate_fixed(
+                model, self.loader, device, job=job, log_batches=detailed_progress())
         require(state_hash(model.state_dict()) == before, "Test changed weights or BatchNorm buffers")
         require(evaluation.file_hash(checkpoint) == record["checkpoint_sha256"], "Test changed the saved checkpoint")
         require(np.array_equal(arrays["label"], np.asarray(self.loader.dataset.targets)), "Test sample order changed")

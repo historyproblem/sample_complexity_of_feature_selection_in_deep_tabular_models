@@ -274,7 +274,7 @@ def build_test_loader(data_dir, batch_size, num_workers, device, download=False)
 
 
 @torch.inference_mode()
-def evaluate_fixed(model, loader, device, *, job, expected_examples=10000):
+def evaluate_fixed(model, loader, device, *, job, expected_examples=10000, log_batches=True):
     original_hash = state_hash(model.state_dict())
     model.to(device).eval()
     labels, predictions, probabilities, losses = [], [], [], []
@@ -294,7 +294,7 @@ def evaluate_fixed(model, loader, device, *, job, expected_examples=10000):
         probabilities.append(logits.softmax(-1).cpu().numpy())
         losses.append(per_example_ce.cpu().numpy())
         seen += len(y)
-        if batch % 20 == 0 or seen == expected_examples:
+        if log_batches and (batch % 20 == 0 or seen == expected_examples):
             print(f"[test] {job}: {seen}/{expected_examples}", flush=True)
     require(seen == expected_examples and seen > 0, f"{job}: incomplete test pass ({seen}/{expected_examples})")
     arrays = {"index": np.arange(seen), "label": np.concatenate(labels),

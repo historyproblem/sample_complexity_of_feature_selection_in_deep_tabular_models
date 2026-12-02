@@ -361,6 +361,7 @@ def test_epoch_log_line_includes_recovery_state():
         valid_time=0.5,
         epoch_time=2.0,
         extra_metrics={
+            "lambda_coef": 1e-8,
             "adaptive_lambda_action": "recovery_blocked_lambda_increase",
             "recovery_active": True,
             "recovery_action": "continue_recovery",
@@ -370,6 +371,7 @@ def test_epoch_log_line_includes_recovery_state():
         },
     )
 
+    assert "lambda=1e-08" in line
     assert "lambda_action=recovery_blocked_lambda_increase" in line
     assert "recovery=active" in line
     assert "recovery_action=continue_recovery" in line

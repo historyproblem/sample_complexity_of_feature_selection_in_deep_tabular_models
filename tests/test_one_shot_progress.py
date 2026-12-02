@@ -166,6 +166,41 @@ def test_launcher_flushes_startup_before_importing_model_package(monkeypatch, pr
         runpy.run_path(str(launcher), run_name="__main__")
 
 
+def test_redirected_file_contains_flushed_profile_heartbeat_and_original_traceback(tmp_path):
+    script = r"""
+import importlib.util
+from pathlib import Path
+import sys
+import time
+import warnings
+
+spec = importlib.util.spec_from_file_location("progress", sys.argv[1])
+progress = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(progress)
+log_path = Path(sys.argv[2])
+try:
+    with progress.progress_profile("hard_4pp"), progress.phase_progress("search", "reading", interval_seconds=.01):
+        assert "[profile=hard_4pp search] start: reading" in log_path.read_text()
+        warnings.warn("loader warning", RuntimeWarning)
+        deadline = time.monotonic() + 2
+        while "running: reading" not in log_path.read_text() and time.monotonic() < deadline:
+            time.sleep(.01)
+        raise ValueError("broken input")
+finally:
+    progress.progress_message("outside", "restored")
+"""
+    path = tmp_path / "combined.log"
+    with path.open("w") as stream:
+        result = subprocess.run([sys.executable, "-c", script, str(PROGRESS_PATH), str(path)],
+                                stdout=stream, stderr=subprocess.STDOUT, timeout=10)
+    assert result.returncode == 1
+    output = path.read_text()
+    assert "[profile=hard_4pp search] running: reading" in output
+    assert "[profile=hard_4pp search] failed or interrupted" in output
+    assert "RuntimeWarning: loader warning" in output and "[outside] restored" in output
+    assert "Traceback (most recent call last)" in output and "ValueError: broken input" in output
+
+
 def test_compact_style_keeps_liveness_and_restores_epoch_output_after_error(printed):
     progress = _progress_module()
     records, heartbeat, _, _ = printed

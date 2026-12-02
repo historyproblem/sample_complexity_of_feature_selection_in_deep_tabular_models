@@ -99,7 +99,7 @@ def test_inherited_only_report_does_not_expect_extra_ablations(tmp_path, monkeyp
     assert len(reporter.report["runs"]) == 1 and calls == ["loader"]
 
 
-def test_inference_failure_retains_frozen_fit_and_can_retry_without_training(tmp_path, monkeypatch, deployment):
+def test_inference_failure_retains_frozen_fit_and_can_retry_without_training(tmp_path, monkeypatch, deployment, capsys):
     config, model, branch, root = deployment
     reporter = testing.DeploymentTests(tmp_path, ["profile"])
     calls = []
@@ -107,6 +107,8 @@ def test_inference_failure_retains_frozen_fit_and_can_retry_without_training(tmp
     original = testing.evaluation.frozen.evaluate_fixed
     monkeypatch.setattr(testing.evaluation.frozen, "evaluate_fixed", lambda *a, **kw: (_ for _ in ()).throw(OSError("transient test failure")))
     reporter.callback(config)(model, branch, root)
+    error = capsys.readouterr().err
+    assert "Traceback (most recent call last)" in error and "OSError: transient test failure" in error
     assert reporter.report["errors"] and not reporter.report["runs"]
     checkpoint = root / "inherited/deployment.pt"
     before = testing.evaluation.file_hash(checkpoint)

@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import run_stochastic_st_followup as queue
 import run_stochastic_st_full4 as launcher
 import stochastic_pruning_test
+from net_complexity.training.one_shot_progress import progress_profile, progress_style
 from net_complexity.training.one_shot_pruning_config import compose_config, validate_config
 from net_complexity.training.pruning_measurement import state_hash
 from test_pruning_ablations import fixture as synthetic_config
@@ -129,7 +130,7 @@ def test_four_shared_searches_and_test_before_next_recovery(tmp_path, monkeypatc
     assert result["new_training_epochs_allocated"] == 960
 
 
-def test_real_gumbel_search_pair_has_one_architecture_no_random_and_immediate_callbacks(tmp_path, monkeypatch):
+def test_real_gumbel_search_pair_has_one_architecture_no_random_and_immediate_callbacks(tmp_path, monkeypatch, capsys):
     import net_complexity.training.one_shot_pruning as runtime
     import net_complexity.training.pruning_ablations as forks
     config = synthetic_config(tmp_path / "inputs")
@@ -140,7 +141,28 @@ def test_real_gumbel_search_pair_has_one_architecture_no_random_and_immediate_ca
     validate_config(config)
     monkeypatch.setattr(forks, "make_matched_random_mask", lambda *a, **k: pytest.fail("E1 built a random-channel fork"))
     source = tmp_path / "search"
-    search = runtime.run_one_shot_pruning(config, source, search_only=True, bounded_checkpoints=True)
+    with progress_style(detailed_epochs=False), progress_profile("hard_4pp"):
+        search = runtime.run_one_shot_pruning(config, source, search_only=True, bounded_checkpoints=True)
+    lines = capsys.readouterr().out.splitlines()
+    epochs = [line for line in lines if "Epoch " in line]
+    assert len(epochs) == 3 and all("profile=hard_4pp | phase=shared_search" in line for line in epochs)
+    assert all("lambda_next=" in line and "lambda_action=" in line for line in epochs)
+    assert any("[loaders] pid=" in line and "valid_workers=0" in line for line in lines)
+    assert "[profile=hard_4pp selection]" in "\n".join(lines)
+    assert not any("epoch 1/3 completed" in line for line in lines)
+    # A second tiny search exercises the same seed and model with verbose logging.
+    # Compare scientific outputs; file paths and wall-clock measurements vary.
+    with progress_style(detailed_epochs=True), progress_profile("hard_4pp"):
+        verbose = runtime.run_one_shot_pruning(config, tmp_path / "verbose", search_only=True, bounded_checkpoints=True)
+    verbose_epoch_lines = [line for line in capsys.readouterr().out.splitlines() if "Epoch " in line]
+    assert len(verbose_epoch_lines) == 3 and all("train_examples=" in line for line in verbose_epoch_lines)
+    assert search["stages"]["shared_search"]["epoch_events"] == verbose["stages"]["shared_search"]["epoch_events"]
+    assert search["shared_search_ledger"] == verbose["shared_search_ledger"]
+    for field in ("mask_hash", "selected_model_state_hash", "selected_epoch"):
+        assert search["selection"][field] == verbose["selection"][field]
+    compact_payload = torch.load(source / "selected_checkpoint.pt", map_location="cpu", weights_only=True)
+    verbose_payload = torch.load(tmp_path / "verbose/selected_checkpoint.pt", map_location="cpu", weights_only=True)
+    assert compact_payload["epoch_event"]["controller_after_feedback"] == verbose_payload["epoch_event"]["controller_after_feedback"]
     pins = {str(p.relative_to(source)): queue.digest(p) for p in source.rglob("*") if p.is_file()}
     events = []
     train = runtime.run_training
@@ -158,8 +180,15 @@ def test_real_gumbel_search_pair_has_one_architecture_no_random_and_immediate_ca
         events.append("test_" + branch["branch"])
 
     monkeypatch.setattr(runtime, "run_training", recovery_only)
-    result = runtime.run_one_shot_pruning(config, tmp_path / "recovery", reuse_search_from=source,
-        bounded_checkpoints=True, keep_epoch_checkpoints=False, frozen_deployment_callback=test_callback)
+    with progress_profile("hard_4pp"):
+        result = runtime.run_one_shot_pruning(config, tmp_path / "recovery", reuse_search_from=source,
+            bounded_checkpoints=True, keep_epoch_checkpoints=False, frozen_deployment_callback=test_callback)
+    lines = capsys.readouterr().out.splitlines()
+    epochs = [line for line in lines if "Epoch " in line]
+    assert len(epochs) == 4 and all("profile=hard_4pp | phase=recovery/" in line for line in epochs)
+    assert all("lambda_held=" in line and "gate_penalty=off" in line and "lambda_action=hold" in line for line in epochs)
+    assert all("optimizer_updates=" in line for line in epochs)
+    assert not any("epoch 1/2 completed" in line for line in lines)
     assert events == ["inherited", "test_inherited", "scratch", "test_scratch"]
     assert list(result["branches"]) == ["inherited", "scratch"]
     inherited, scratch = result["branches"].values()
@@ -250,16 +279,18 @@ def test_launcher_compact_logging_is_scoped_and_keeps_epoch_metrics(capsys, monk
     ledger = {"global_training_epoch": 1, "optimizer_updates": 3, "consumed_training_examples": 12}
 
     def execute(study, args):
-        epoch_progress("search", 1, 60, valid, ledger, 1.)
-        print("Epoch 1/60 | train_loss=.5 | val_acc=.8 | lambda=.001 | lambda_action=hold")
+        with progress_profile(study["searches"][0]["id"]):
+            epoch_progress("search", 1, 60, valid, ledger, 1.)
+            print("Epoch 1/60 | train_loss=.5 | val_acc=.8 | lambda=.001 | lambda_action=hold")
         return {"status": "fixture_only"}
 
     monkeypatch.setattr(queue, "execute", execute)
-    argv = ["--config", str(CONFIG)] + (["--verbose-progress"] if verbose else [])
+    argv = ["--config", str(CONFIG), "--heartbeat-seconds", "37.5"] + (["--verbose-progress"] if verbose else [])
     launcher.main(argv)
     output = capsys.readouterr().out
-    assert ("epoch 1/60 completed" in output) is verbose
+    assert "epoch 1/60 completed" not in output
     assert "Epoch 1/60 |" in output and "lambda_action=hold" in output
+    assert "heartbeat_seconds=37.5" in output and "device_requested=" in output
     assert "[runtime] torch_cpu_threads=" in output and "dataloader_workers_requested=2" in output
     epoch_progress("search", 1, 60, valid, ledger, 1.)
     assert "epoch 1/60 completed" in capsys.readouterr().out

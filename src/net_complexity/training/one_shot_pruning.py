@@ -43,7 +43,7 @@ from .one_shot_pruning_config import (
     validate_inputs,
     validate_search_handoff,
 )
-from .one_shot_progress import epoch_progress, phase_progress, progress_message
+from .one_shot_progress import epoch_console_context, phase_progress, progress_message
 from .optimizer_handoff import (
     transfer_adamw_state_to_structural,
     transfer_cosine_scheduler_state,
@@ -450,7 +450,6 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
         training_seed=None,
         physical_cost=None,
     ):
-        stage_started = time.perf_counter()
         stage_cfg = deepcopy(cfg)
         _set_num_epochs(stage_cfg, epochs)
         if scheduler_horizon is not None:
@@ -567,9 +566,9 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
                     "removed_epoch_files": removed_checkpoint_count,
                     "candidate_metrics": str(history.run_dir / "selection_candidates.jsonl")}
             persist()
-            epoch_progress(name, epoch, epochs, valid, ledger, time.perf_counter() - stage_started)
 
-        kwargs = {"training_ledger": ledger, "runtime_initialized_callback": initialized}
+        kwargs = {"training_ledger": ledger, "runtime_initialized_callback": initialized,
+                  "progress_context": epoch_console_context(name, structural, output_root.name)}
         if optimizer_initializer is not None:
             kwargs["optimizer_initializer"] = initialize_optimizer
         if scheduler_initializer is not None:
@@ -865,10 +864,13 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
             _atomic_copy(selected["path"], output_root / "selected_checkpoint.pt")
             state["selection"] = selection
             write_json(output_root / "selection.json", selection)
-            progress_message("selection", f"selected {identity['selected_checkpoint_id']}; physical_parameters={selected['physical_cost']}")
-            branch_models, initialization = build_planned_physical_branches(
-                config, selected_carrier, mask, identity, search_only=search_only,
-            )
+            progress_message("selection", f"selected {identity['selected_checkpoint_id']}; "
+                             f"validation={selected['accuracy']:.4%}; fallback={selection_trace.get('fallback_used', False)}; "
+                             f"physical_parameters={selected['physical_cost']:,}")
+            with phase_progress("export_only", f"building physical deployment with {selected['physical_cost']:,} parameters"):
+                branch_models, initialization = build_planned_physical_branches(
+                    config, selected_carrier, mask, identity, search_only=search_only,
+                )
             export_model = branch_models[branch_plan[0]["id"]]
             if sum(p.numel() for p in export_model.parameters()) != selected["physical_cost"]:
                 raise AssertionError("Selected cost estimate differs from the actual compact tensors.")
@@ -1150,7 +1152,8 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
                     write_json(branch_dir / "branch_state.json", branch)
                     persist()
                     progress_message(name, f"removed {cleanup['files']} completed epoch checkpoints; initial/deployment retained")
-                progress_message(name, f"{branch['status']}; validation={validation['accuracy']:.4%}; deployment={branch_dir / 'deployment.pt'}")
+                progress_message(name, f"{branch['status']}; selected_recovery_epoch={final_selected['epoch']}; "
+                                 f"validation={validation['accuracy']:.4%}; deployment={branch_dir / 'deployment.pt'}")
                 if frozen_deployment_callback is not None:
                     # Selection, full epoch accounting and the immutable deployment
                     # are finalized before the optional external test-only observer.

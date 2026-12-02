@@ -58,14 +58,27 @@ Completed compatible pairs are reused; partial training is retained and refused.
 
 ## Console output
 
-New E1 processes use compact console output by default: one engine summary per
-epoch (loss, validation, lambda and its action), phase boundaries, checkpoint
-selection and test results. The extra ledger-only epoch line is omitted and
-the liveness heartbeat is every 120 seconds instead of 15. All per-epoch history,
-controller traces, ledgers and checkpoints retain their original contents.
-One startup line reports actual PyTorch CPU/inter-op thread counts and the
-requested DataLoader worker count; this only observes, never changes them.
-`--verbose-progress` restores detailed console progress for a new process.
+Each new E1 process prints its PID, requested device, PyTorch/CUDA build,
+intra-op/inter-op threads and requested workers. At the start of each search
+or recovery, the engine prints the selected device and GPU name on CUDA, plus
+the worker count, batch size and pinning on the constructed train and validation
+loaders. A loader's worker count is the configured pool size for each iterator.
+
+Each epoch has one flushed line with the profile, phase, losses, validation
+accuracy, train/validation/total time and controller action. During search,
+`lambda` is the coefficient used for that epoch and `lambda_next` follows
+validation feedback. During physical recovery, `lambda_held` is the saved
+controller value and the gate penalty is off. Small values retain scientific
+notation. The selection and export messages identify the checkpoint, validation
+score, fallback and physical parameter count. Each recovery reports the selected
+epoch and deployment path before its frozen official test.
+
+The heartbeat defaults to 120 seconds. Set `--heartbeat-seconds 300` for a
+longer interval. `--verbose-progress` adds ledger counters to the epoch line,
+runtime details, batch-level test progress and a 15-second default heartbeat.
+Detailed histories, controller state, checkpoints, ledgers and predictions
+remain in their existing run directories. Redirect both stdout and stderr
+with `> run.log 2>&1` to capture epoch summaries, warnings and tracebacks.
 
 Updating files does not change logging in the already running Python process.
 For a concise view of its existing log, use:

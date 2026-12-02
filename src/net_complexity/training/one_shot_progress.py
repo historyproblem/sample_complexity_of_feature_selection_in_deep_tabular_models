@@ -1,6 +1,6 @@
 """Console-only one-shot progress; no tensor operations or training state writes."""
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from datetime import datetime
 import math
 import threading
@@ -8,6 +8,26 @@ import time
 
 
 _STYLE = ContextVar("one_shot_console_style", default=(15, True))
+_PROFILE = ContextVar("one_shot_profile", default=None)
+
+
+@contextmanager
+def progress_profile(profile):
+    """Use the queue's profile ID in console output, independent of artifact names."""
+    token = _PROFILE.set(profile)
+    try:
+        yield
+    finally:
+        _PROFILE.reset(token)
+
+
+def epoch_console_context(stage, structural, run_name):
+    return {"profile": _PROFILE.get() or run_name, "phase": f"recovery/{stage}" if structural else stage,
+            "detailed": _STYLE.get()[1]}
+
+
+def detailed_progress():
+    return _STYLE.get()[1]
 
 
 @contextmanager
@@ -24,6 +44,9 @@ def progress_style(*, heartbeat_seconds=15, detailed_epochs=True):
 
 def progress_message(stage, message):
     """Flush immediately, including when output is redirected to a log file."""
+    profile = _PROFILE.get()
+    if profile is not None:
+        stage = f"profile={profile} {stage}"
     try:
         print(f"[{datetime.now():%H:%M:%S}] [{stage}] {message}", flush=True)
     except (OSError, ValueError):
@@ -62,7 +85,8 @@ def phase_progress(stage, message, *, interval_seconds=None, ledger=None, total_
             progress_message(stage, f"running: {message} | {status()}")
 
     progress_message(stage, f"start: {message}")
-    worker = threading.Thread(target=heartbeat, name=f"one-shot-progress-{stage}", daemon=True)
+    worker = threading.Thread(target=copy_context().run, args=(heartbeat,),
+                              name=f"one-shot-progress-{stage}", daemon=True)
     worker.start()
     outcome = "done"
     try:
@@ -77,7 +101,7 @@ def phase_progress(stage, message, *, interval_seconds=None, ledger=None, total_
 
 
 def epoch_progress(stage, epoch, total, valid, ledger, elapsed_seconds):
-    if not _STYLE.get()[1]:
+    if _PROFILE.get() is not None or not detailed_progress():
         return
     progress_message(stage,
         f"epoch {epoch}/{total} completed | valid_accuracy={float(valid['valid_accuracy']):.4%}"

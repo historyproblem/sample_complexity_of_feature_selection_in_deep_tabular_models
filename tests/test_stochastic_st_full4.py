@@ -220,7 +220,9 @@ def test_missing_reference_blocks_before_queue_or_training(tmp_path, monkeypatch
     with pytest.raises(SystemExit) as exc:
         full4.main(["--stage", "inspect", "--dense-source", str(tmp_path / "missing"),
                     "--reference-archive", str(tmp_path / "missing.tar.gz"), "--output", str(tmp_path / "new")])
-    assert exc.value.code == 2 and "Upload epoch_split_dense_reference_seed42_fresh_upload.tar.gz" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert exc.value.code == 2 and "Upload epoch_split_dense_reference_seed42_fresh_upload.tar.gz" in error
+    assert "Traceback (most recent call last)" in error and "FileNotFoundError" in error
     assert not (tmp_path / "new").exists()
 
 

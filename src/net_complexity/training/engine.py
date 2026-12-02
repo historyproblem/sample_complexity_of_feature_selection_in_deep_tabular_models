@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import math
+import os
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -1120,6 +1121,8 @@ def _load_model_checkpoint_for_evaluation(
 def _progress_prefix(progress_context: ProgressContext | None = None) -> str | None:
     parts: list[str] = []
     if progress_context is not None:
+        if progress_context.get("profile") is not None:
+            parts.extend((f"profile={progress_context['profile']}", f"phase={progress_context['phase']}"))
         trial_number = progress_context.get("display_trial_idx", progress_context.get("trial_number"))
         trial_total = progress_context.get("trial_total")
         if trial_number is not None and trial_total is not None:
@@ -1138,14 +1141,17 @@ def _progress_prefix(progress_context: ProgressContext | None = None) -> str | N
     return " | ".join(parts) if parts else None
 
 
-def _format_metric(value: Any) -> str:
+def _format_metric(value: Any, fmt: str = ".4f") -> str:
     if isinstance(value, torch.Tensor):
         if value.numel() == 1:
             value = value.detach().item()
         else:
             value = value.detach().mean().item()
     if isinstance(value, (int, float)):
-        return f"{float(value):.4f}"
+        number = float(value)
+        if fmt == ".4f" and 0 < abs(number) < 1e-4:
+            return format(number, ".4g")
+        return format(number, fmt)
     return "n/a"
 
 
@@ -1228,13 +1234,21 @@ def _build_epoch_log_line(
         )
 
     extra_metrics = extra_metrics or {}
-    lambda_coef = extra_metrics.get("lambda_coef")
-    if lambda_coef is not None:
-        parts.append(f"lambda={_format_metric(lambda_coef)}")
+    if progress_context and progress_context.get("profile") is not None:
+        if extra_metrics.get("held_lambda") is not None:
+            parts.extend((f"lambda_held={_format_metric(extra_metrics['held_lambda'], '.6g')}", "gate_penalty=off"))
+        else:
+            parts.extend((f"lambda={_format_metric(extra_metrics.get('lambda_used'), '.6g')}",
+                          f"lambda_next={_format_metric(extra_metrics.get('lambda_next'), '.6g')}"))
+        if progress_context.get("detailed"):
+            parts.extend((f"optimizer_updates={extra_metrics['optimizer_updates']}",
+                          f"train_examples={extra_metrics['consumed_training_examples']}"))
+    elif extra_metrics.get("lambda_coef") is not None:
+        parts.append(f"lambda={_format_metric(extra_metrics['lambda_coef'], '.6g')}")
 
     adaptive_step = extra_metrics.get("adaptive_lambda_step")
     if adaptive_step is not None:
-        parts.append(f"lambda_step={_format_metric(adaptive_step)}")
+        parts.append(f"lambda_step={_format_metric(adaptive_step, '.6g')}")
 
     adaptive_action = extra_metrics.get("adaptive_lambda_action")
     if adaptive_action:
@@ -2130,21 +2144,25 @@ def train(model: nn.Module,
             )
 
         epoch_time = perf_counter() - epoch_started_at
+        console_metrics = post_epoch_extra_metrics
+        if epoch_event is not None and epoch_event["alpha_semantics"] == "held_base_no_gate_penalty":
+            console_metrics = {**post_epoch_extra_metrics, "held_lambda": epoch_event["alpha_used"]}
         print(
             _build_epoch_log_line(
                 epoch=epoch_num,
                 total_epochs=total_epochs,
                 train_metrics=train_metrics,
                 valid_metrics=valid_metrics,
-                extra_metrics=post_epoch_extra_metrics,
+                extra_metrics=console_metrics,
                 train_time=train_time,
                 valid_time=valid_time,
                 epoch_time=epoch_time,
                 progress_context=progress_context,
-            )
+            ),
+            flush=True,
         )
         if stop_message is not None:
-            print(stop_message)
+            print(stop_message, flush=True)
 
         if mlflow_logger is not None:
             mlflow_logger.log_metrics(
@@ -2651,7 +2669,18 @@ def run_training(
             "included_in_full_train_time": False,
         }
     run_history.set_runtime_metadata(runtime_snapshot)
-    _log_runtime_debug_snapshot(runtime_snapshot)
+    if progress_context and progress_context.get("profile") is not None:
+        fields = [f"[loaders] pid={os.getpid()}", f"profile={progress_context['profile']}",
+                  f"phase={progress_context['phase']}"]
+        for split, loader in (("train", dataloaders.train_dataloader), ("valid", dataloaders.valid_dataloader)):
+            fields.extend((f"{split}_workers={loader.num_workers}", f"{split}_batch_size={loader.batch_size}",
+                           f"{split}_pin_memory={loader.pin_memory}"))
+        fields.append(f"device={device}")
+        if torch.device(device).type == "cuda":
+            fields.append(f"gpu={torch.cuda.get_device_name(device)}")
+        print(" ".join(fields), flush=True)
+    if not progress_context or progress_context.get("detailed", True):
+        _log_runtime_debug_snapshot(runtime_snapshot)
 
     result: dict[str, Any]
     if mlflow_logger is not None:
