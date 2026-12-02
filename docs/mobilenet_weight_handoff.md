@@ -187,3 +187,32 @@ and selected-path hashes, package versions, actual thread counts and preparation
 throughput. Background training can affect the measurements. The rates exclude
 JPEG decoding, disk reads, pinning and model execution, and are not epoch-time
 predictions. No GPU work, DataLoader workers or shared-memory queues are used.
+
+## Single 99/100 run with eight CPU threads
+
+`scripts/run_mobilenet_99_100_cpu8.sh` starts a new independent 30-search plus
+15-recovery run of the existing 99/100-percentage-point saturation variant.
+It uses lambda_init1, warmup10, the automatic epoch11 horizon, adaptive lambda,
+LS0, batch128 and workers0. Existing outputs and checkpoints remain in their
+original directories. The current cyclic CLI does not offer exact continuation
+of this legacy MobileNet run's optimizer/controller through a resume argument;
+this launcher starts from the profile's ImageNet initialization.
+
+Before changing the checkout or launching, the script refuses to proceed if
+another cyclic CLI training process is present, including a stopped process.
+Finish the old foreground job explicitly first. For a job paused with Ctrl+Z,
+use `fg` in its original terminal and then Ctrl+C; wait for its shell prompt.
+The launcher does not send signals to existing training jobs.
+
+The script updates only feature/mobilenet-weight-handoff with a fast-forward
+pull, sets OpenMP/MKL/OpenBLAS threads to8, checks the actual PyTorch thread
+count and CUDA availability, and validates the dataset location and accepted
+reference-history hash. The existing dataset is
+`data/imagenet/tiny-imagenet-200`; reference metadata is under
+`outputs/baselines/mobilenet_validation_reference`.
+
+Timestamped outputs/logs use the `mobilenet_gap99_100_cpu8_` prefix. Compare
+epochs2–3 against unpaused baseline epochs; the first epoch includes startup
+effects and any epoch containing a diagnostic pause is unsuitable for a raw
+speed comparison. This run changes CPU resources and logging names only;
+other speed optimizations should be evaluated separately.
