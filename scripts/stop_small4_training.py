@@ -1,91 +1,79 @@
-"""Stop this user's active small4 launchers in the current Linux repository."""
-from pathlib import Path
-import errno
+"""Stop only the confirmed small4 launcher at the PID supplied by the user."""
+import argparse
 import os
+from pathlib import Path
+import select
 import signal
 import sys
-import time
 
-from diagnose_pruning_runtime import PROC, read, small4_argv, stat
+from diagnose_pruning_runtime import PROC, small4_argv
+
+
+TARGET_PID = 142087
 
 
 def training_parent(path, root):
     try:
         if path.stat().st_uid != os.getuid() or not (path / 'cwd').samefile(root):
             return None
-        if read(path / 'comm') == 'pt_data_worker':
+        if (path / 'comm').read_text().strip() == 'pt_data_worker':
             return None
         argv = os.fsdecode((path / 'cmdline').read_bytes()).rstrip('\0').split('\0')
-        if not small4_argv(argv):
-            return None
-        status = (path / 'status').read_text().splitlines()
-        parent = next((int(line.split()[1]) for line in status if line.startswith('PPid:')), None)
-        if parent is None:
-            return None
+        if small4_argv(argv):
+            for line in (path / 'status').read_text().splitlines():
+                if line.startswith('PPid:'):
+                    return int(line.split()[1])
     except (FileNotFoundError, ProcessLookupError, PermissionError):
-        return None
-    info = stat(path)
-    if info is not None and info['state'] not in ('Z', 'X'):
-        return parent, info['start']
+        pass
     return None
 
 
-def launchers(root):
-    matches = {}
-    for path in PROC.iterdir():
-        if path.name.isdecimal():
-            identity = training_parent(path, root)
-            if identity is not None:
-                matches[int(path.name)] = identity
-    return {pid: start for pid, (parent, start) in matches.items() if parent not in matches}
-
-
-def request_stop(pid, start, root):
-    descriptor = None
+def stop_target(root):
+    path = PROC / str(TARGET_PID)
+    if not path.exists():
+        print(f'PID {TARGET_PID} is absent. No signal sent.', flush=True)
+        return
+    if not hasattr(os, 'pidfd_open') or not hasattr(signal, 'pidfd_send_signal'):
+        raise SystemExit('This Python lacks Linux pidfd support. No signal sent.')
     try:
-        if hasattr(os, 'pidfd_open') and hasattr(signal, 'pidfd_send_signal'):
-            try:
-                descriptor = os.pidfd_open(pid)
-            except OSError as exc:
-                if exc.errno not in (errno.ENOSYS, errno.EINVAL):
-                    raise
-        current = training_parent(PROC / str(pid), root)
-        if current is None or current[1] != start:
-            return
-        if descriptor is None:
-            os.kill(pid, signal.SIGTERM)
-        else:
-            signal.pidfd_send_signal(descriptor, signal.SIGTERM)
-        print(f'Sent SIGTERM to small4 launcher PID {pid}', flush=True)
+        descriptor = os.pidfd_open(TARGET_PID)
     except ProcessLookupError:
-        pass
+        print(f'PID {TARGET_PID} already exited.', flush=True)
+        return
+    try:
+        poll = select.poll()
+        poll.register(descriptor, select.POLLIN)
+        if poll.poll(0):
+            print(f'PID {TARGET_PID} already exited.', flush=True)
+            return
+        parent = training_parent(path, root)
+        if parent is None or training_parent(PROC / str(parent), root) is not None:
+            raise SystemExit(f'PID {TARGET_PID} does not match your small4 training launcher in this clone. No signal sent.')
+        try:
+            signal.pidfd_send_signal(descriptor, signal.SIGTERM)
+        except ProcessLookupError:
+            print(f'PID {TARGET_PID} already exited.', flush=True)
+            return
+        print(f'Sent SIGTERM to small4 PID {TARGET_PID}. Waiting for exit.', flush=True)
+        if not poll.poll(180_000):
+            raise SystemExit(f'PID {TARGET_PID} is still exiting. No further signal sent.')
+        print(f'Confirmed exit of PID {TARGET_PID}.', flush=True)
     finally:
-        if descriptor is not None:
-            os.close(descriptor)
+        os.close(descriptor)
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--before-benchmark', action='store_true', help='Check for other active small4 launchers after stopping the target')
+    args = parser.parse_args(argv)
     if not sys.platform.startswith('linux') or not (PROC / 'self/status').is_file():
         raise SystemExit('Run from the training repository on the Linux server.')
     root = Path.cwd()
-    targets = launchers(root)
-    for pid, start in targets.items():
-        request_stop(pid, start, root)
-    deadline = time.monotonic() + 180
-    while True:
-        survivors = []
-        for pid, start in targets.items():
-            info = stat(PROC / str(pid))
-            if info and info['start'] == start and info['state'] not in ('Z', 'X'):
-                survivors.append(pid)
-        if not survivors:
-            break
-        if time.monotonic() >= deadline:
-            raise SystemExit(f'Small4 is still exiting: {survivors}. Checkout and benchmark cancelled.')
-        time.sleep(1)
-    if launchers(root):
-        raise SystemExit('Another small4 launcher appeared. Checkout and benchmark cancelled.')
-    print('Small4 launchers stopped.' if targets else 'No active small4 launcher found in this clone.', flush=True)
+    stop_target(root)
+    if args.before_benchmark:
+        for path in PROC.iterdir():
+            if path.name.isdecimal() and training_parent(path, root) is not None:
+                raise SystemExit(f'Active small4 PID {path.name} detected. No signal sent to it. Checkout and benchmark cancelled.')
 
 
 if __name__ == '__main__':

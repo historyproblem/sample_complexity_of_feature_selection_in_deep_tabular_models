@@ -44,19 +44,21 @@ git fetch origin feature/resnet50-deployment-benchmark && (set -o pipefail; git 
 
 SHA-256 локального checkpoint — `7ab27e43ad8be33c53554cb9e9eb5e1acabe9e60fe3525baff3d763e5de28f3d`. Аргументы воспроизведения — `--device cpu --workers 0 --threads 4 --batch-sizes 1 128 --warmup 3 --steps 8 --repeats 3`. Для парного запуска добавлены `--channels-last` и `--baseline` с путём к первому `benchmark.json`.
 
-## Остановка small4 и checkout ветки бенчмарка
+## Остановка PID 142087 и checkout ветки бенчмарка
 
-В серверном клоне из корня репозитория можно одной командой остановить текущую очередь small4, переключиться на именованную ветку `feature/resnet50-deployment-benchmark` и запустить пять замеров. Используйте bundle, содержащий `scripts/stop_small4_and_benchmark.sh`. Сохраните его на сервере под именем `/tmp/small4-stop-and-benchmark.bundle`.
+В серверном клоне из корня репозитория запустите остановку только процесса `142087`. Сохраните обновлённый bundle в `/tmp/small4-pid142087-benchmark.bundle`.
 
 ```bash
 (
   set -euo pipefail
-  git fetch /tmp/small4-stop-and-benchmark.bundle feature/resnet50-deployment-benchmark
-  git show FETCH_HEAD:scripts/stop_small4_and_benchmark.sh | bash
+  git fetch /tmp/small4-pid142087-benchmark.bundle feature/resnet50-deployment-benchmark
+  git show FETCH_HEAD:scripts/stop_small4_and_benchmark.sh | bash -s -- --stop-only
 )
 ```
 
-Сценарий проверяет UID, рабочий каталог, Python launcher, конфиг small4 и стадию обучения через `/proc`. Он отправляет `SIGTERM` родительским процессам очереди и ждёт выхода до 180 секунд. На шаге обучения штатный обработчик проверяет запрос остановки между шагами оптимизатора. Незавершённое обучение может потребовать отдельного разбора перед продолжением. При таймауте или появлении новой очереди сценарий прерывается до checkout. Сигнал получает только small4 текущего пользователя в данном клоне.
+Сценарий проверяет владельца, каталог, launcher и конфиг small4 указанного PID. На Linux сигнал `SIGTERM` адресуется через дескриптор процесса (`pidfd`), затем до 180 секунд ожидается выход того же процесса. Если PID исчез, другой запуск не подставляется. Если PID принадлежит другой команде, скрипт отказывается отправлять сигнал. При таймауте принудительного завершения нет. Флаг `--stop-only` завершает сценарий до checkout, установки зависимостей и запуска бенчмарка. Команда с `OmegaConf.load()` и чтением `/proc/142087` показывает параметры процесса и сама обучение не запускает.
+
+Для согласованного совмещённого запуска замените `bash -s -- --stop-only` на `bash`. После остановки целевого PID этот режим проверяет, не остался ли другой launcher small4 текущего пользователя в данном клоне. Если такой PID есть, сценарий печатает его и прекращает запуск бенчмарка. Сигнал получает только подтверждённый PID `142087`.
 
 При первом запуске `git checkout -b` создаёт ветку из полученного коммита. При повторном `git checkout` выбирает существующую ветку и `git merge --ff-only` обновляет её. Затем сценарий устанавливает стандартные зависимости в `.venv` и печатает, какой checkpoint выбран. Он берёт `hard_4pp/inherited`, если на диске есть `deployment.pt`, `branch_state.json` и `resolved_config.yaml`. Запасной вариант — ранее завершённый `compact_7m/inherited` из `pruning_stochastic_inheritance4_20261201`. Сам бенчмарк проверяет содержимое, хеши и завершение recovery. Если обоих комплектов нет, запуск прекращается.
 

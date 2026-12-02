@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Run from the server clone after fetching the benchmark bundle into FETCH_HEAD.
 set -euo pipefail
+case ${1:-} in
+  --stop-only) stop_only=true ;;
+  '') stop_only=false ;;
+  *) echo 'Usage: bash [--stop-only]' >&2; exit 2 ;;
+esac
 branch=feature/resnet50-deployment-benchmark
 revision=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
 if [[ $(pwd -P) != "$(git rev-parse --show-toplevel)" ]]; then
@@ -12,11 +17,15 @@ fi
 helpers=$(mktemp -d)
 trap 'rm -rf -- "$helpers"' EXIT
 git archive "$revision" scripts/stop_small4_training.py scripts/diagnose_pruning_runtime.py | tar -x -C "$helpers"
+python=python3
 if [[ -x .venv/bin/python ]]; then
-  .venv/bin/python "$helpers/scripts/stop_small4_training.py"
-else
-  python3 "$helpers/scripts/stop_small4_training.py"
+  python=.venv/bin/python
 fi
+if [[ $stop_only == true ]]; then
+  "$python" "$helpers/scripts/stop_small4_training.py"
+  exit 0
+fi
+"$python" "$helpers/scripts/stop_small4_training.py" --before-benchmark
 
 if git show-ref --verify --quiet "refs/heads/$branch"; then
   git checkout "$branch"
