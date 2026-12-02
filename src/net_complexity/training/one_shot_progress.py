@@ -1,9 +1,25 @@
 """Console-only one-shot progress; no tensor operations or training state writes."""
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 import math
 import threading
 import time
+
+
+_STYLE = ContextVar("one_shot_console_style", default=(15, True))
+
+
+@contextmanager
+def progress_style(*, heartbeat_seconds=15, detailed_epochs=True):
+    """Scope console verbosity without changing model, RNG or saved metrics."""
+    if not math.isfinite(heartbeat_seconds) or heartbeat_seconds <= 0:
+        raise ValueError("Progress interval must be finite and positive")
+    token = _STYLE.set((heartbeat_seconds, detailed_epochs))
+    try:
+        yield
+    finally:
+        _STYLE.reset(token)
 
 
 def progress_message(stage, message):
@@ -16,13 +32,15 @@ def progress_message(stage, message):
 
 
 @contextmanager
-def phase_progress(stage, message, *, interval_seconds=15, ledger=None, total_epochs=None):
+def phase_progress(stage, message, *, interval_seconds=None, ledger=None, total_epochs=None):
     """Show elapsed time and existing CPU ledger counters while a phase runs.
 
     Reading counters does not synchronize CUDA, sample RNGs, inspect model
     tensors or consume dataloader batches. Epoch counts mean completed epochs;
     updates/examples can advance while an epoch is still running.
     """
+    if interval_seconds is None:
+        interval_seconds = _STYLE.get()[0]
     if not math.isfinite(interval_seconds) or interval_seconds <= 0:
         raise ValueError("Progress interval must be finite and positive")
     started = time.monotonic()
@@ -59,6 +77,8 @@ def phase_progress(stage, message, *, interval_seconds=15, ledger=None, total_ep
 
 
 def epoch_progress(stage, epoch, total, valid, ledger, elapsed_seconds):
+    if not _STYLE.get()[1]:
+        return
     progress_message(stage,
         f"epoch {epoch}/{total} completed | valid_accuracy={float(valid['valid_accuracy']):.4%}"
         f" | valid_ce={float(valid['valid_ce_loss']):.6f}"

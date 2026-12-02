@@ -240,3 +240,26 @@ def test_known_reference_fallback_prevents_an_unnecessary_new_baseline(tmp_path,
     monkeypatch.setattr(launcher, "matching_reference", lambda path, manifest: path == expected)
     assert launcher.prepare_reference(study, args) == expected
     assert args.dense_source == expected and not args.output.exists()
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_launcher_compact_logging_is_scoped_and_keeps_epoch_metrics(capsys, monkeypatch, verbose):
+    from net_complexity.training.one_shot_progress import epoch_progress
+    monkeypatch.setattr(launcher, "prepare_reference", lambda *a: None)
+    valid = {"valid_accuracy": .8, "valid_ce_loss": .45}
+    ledger = {"global_training_epoch": 1, "optimizer_updates": 3, "consumed_training_examples": 12}
+
+    def execute(study, args):
+        epoch_progress("search", 1, 60, valid, ledger, 1.)
+        print("Epoch 1/60 | train_loss=.5 | val_acc=.8 | lambda=.001 | lambda_action=hold")
+        return {"status": "fixture_only"}
+
+    monkeypatch.setattr(queue, "execute", execute)
+    argv = ["--config", str(CONFIG)] + (["--verbose-progress"] if verbose else [])
+    launcher.main(argv)
+    output = capsys.readouterr().out
+    assert ("epoch 1/60 completed" in output) is verbose
+    assert "Epoch 1/60 |" in output and "lambda_action=hold" in output
+    assert "[runtime] torch_cpu_threads=" in output and "dataloader_workers_requested=2" in output
+    epoch_progress("search", 1, 60, valid, ledger, 1.)
+    assert "epoch 1/60 completed" in capsys.readouterr().out

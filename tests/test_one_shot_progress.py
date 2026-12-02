@@ -164,3 +164,21 @@ def test_launcher_flushes_startup_before_importing_model_package(monkeypatch, pr
     monkeypatch.setattr(builtins, "__import__", stop_at_model_package)
     with pytest.raises(ImportError, match="deliberate stop before model"):
         runpy.run_path(str(launcher), run_name="__main__")
+
+
+def test_compact_style_keeps_liveness_and_restores_epoch_output_after_error(printed):
+    progress = _progress_module()
+    records, heartbeat, _, _ = printed
+    valid = {"valid_accuracy": .8, "valid_ce_loss": .45}
+    ledger = {"global_training_epoch": 1, "optimizer_updates": 3, "consumed_training_examples": 12}
+    with pytest.raises(ValueError, match="phase error"):
+        with progress.progress_style(heartbeat_seconds=.01, detailed_epochs=False):
+            with progress.phase_progress("search", "training", ledger=ledger, total_epochs=60):
+                assert heartbeat.wait(timeout=1)
+                progress.epoch_progress("search", 1, 60, valid, ledger, 1.)
+                assert not any("epoch 1/60 completed" in line for line, _ in records)
+                raise ValueError("phase error")
+    progress.epoch_progress("search", 1, 60, valid, ledger, 1.)
+    assert sum("epoch 1/60 completed" in line for line, _ in records) == 1
+    assert any("running: training" in line for line, _ in records)
+    assert any("failed or interrupted" in line for line, _ in records)

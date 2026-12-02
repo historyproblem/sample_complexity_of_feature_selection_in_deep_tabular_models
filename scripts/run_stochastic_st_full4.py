@@ -1,5 +1,6 @@
 """Fresh 60+90 stochastic-ST models, bounded weights cache and official test."""
 import argparse
+from contextlib import nullcontext
 from pathlib import Path
 import shutil
 import uuid
@@ -7,6 +8,7 @@ import uuid
 from launch_pruning_ablations import restore_reference
 import run_stochastic_st_followup as queue
 from net_complexity.training.one_shot_pruning_config import dense_source_paths
+from net_complexity.training.one_shot_progress import progress_style
 
 
 DEFAULT_CONFIG = queue.ROOT / "configs/experiment/pruning_v3/stochastic_st_full4.yaml"
@@ -60,6 +62,8 @@ def main(argv=None, *, default_config=DEFAULT_CONFIG, default_stage="run"):
     parser.add_argument("--output", type=Path)
     parser.add_argument("--device")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--verbose-progress", action="store_true",
+                        help="Restore 15-second heartbeats and detailed duplicate epoch progress for E1")
     args = parser.parse_args(argv)
     args.skip_wait, args.keep_epoch_checkpoints = True, False
     try:
@@ -68,9 +72,18 @@ def main(argv=None, *, default_config=DEFAULT_CONFIG, default_stage="run"):
                       "This launcher requires a fresh full-model or timing-grid configuration")
         queue.require(study["protocol"] != queue.TIMING12_PROTOCOL or args.stage in {"search", "inspect"},
                       "Timing12 is search-only; recovery/test require a separate explicit launch")
-        if not args.dry_run and args.stage != "test":
-            prepare_reference(study, args)
-        result = queue.execute(study, args)
+        compact = study["protocol"] == queue.INHERITANCE4_PROTOCOL and not args.verbose_progress
+        with progress_style(heartbeat_seconds=120, detailed_epochs=False) if compact else nullcontext():
+            if not args.dry_run and args.stage != "test":
+                prepare_reference(study, args)
+            if study["protocol"] == queue.INHERITANCE4_PROTOCOL and not args.dry_run and args.stage in {"run", "search"}:
+                import torch
+                config = queue.configured(study, study["searches"][0], args)
+                print(f"[runtime] torch_cpu_threads={torch.get_num_threads()}; "
+                      f"torch_interop_threads={torch.get_num_interop_threads()}; "
+                      f"dataloader_workers_requested={config.dataloaders.num_workers}; "
+                      f"console_progress={'compact' if compact else 'verbose'}", flush=True)
+            result = queue.execute(study, args)
         if args.stage == "inspect" and not args.dry_run:
             print(f"{len(study['searches'])} fresh-run recipes and immutable inputs verified; no model training started", flush=True)
         return result

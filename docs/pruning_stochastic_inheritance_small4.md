@@ -55,3 +55,25 @@ Each completed test updates `test_evaluation/test_comparison.csv`.
 Both deployment checkpoints remain under
 `<id>/internal/recovery/{inherited,scratch}/deployment.pt`.
 Completed compatible pairs are reused; partial training is retained and refused.
+
+## Console output
+
+New E1 processes use compact console output by default: one engine summary per
+epoch (loss, validation, lambda and its action), phase boundaries, checkpoint
+selection and test results. The extra ledger-only epoch line is omitted and
+the liveness heartbeat is every 120 seconds instead of 15. All per-epoch history,
+controller traces, ledgers and checkpoints retain their original contents.
+One startup line reports actual PyTorch CPU/inter-op thread counts and the
+requested DataLoader worker count; this only observes, never changes them.
+`--verbose-progress` restores detailed console progress for a new process.
+
+Updating files does not change logging in the already running Python process.
+For a concise view of its existing log, use:
+
+```sh
+tail -f pruning_stochastic_inheritance_small4.log | \
+  grep --line-buffered -Ev '\] running:|\] epoch [0-9]+/[0-9]+ completed'
+```
+
+This filters terminal display only; the original running process keeps writing
+its full log. No restart is required to use this view.
