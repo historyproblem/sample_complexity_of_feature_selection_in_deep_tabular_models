@@ -469,7 +469,8 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
         offset = 0 if resuming else ledger["global_training_epoch"]
         stage_cfg.training_arguments.global_epoch_offset = offset
         stage_cfg.model.lambda_coef = 0.0 if structural else cfg.model.lambda_coef
-        stage_cfg.training_arguments.adaptive_lambda.enabled = not structural
+        fixed_lambda = config.one_shot.get("fixed_search_lambda") if not structural else None
+        stage_cfg.training_arguments.adaptive_lambda.enabled = not structural and fixed_lambda is None
         OmegaConf.update(stage_cfg, "channel_pruning", {"enabled": True, "structural": structural,
             "mode": "explicit", "mask": mask}, merge=False, force_add=True)
         OmegaConf.update(stage_cfg, "training_arguments.accuracy_guided_stage", {
@@ -477,6 +478,9 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
             "end_global_epoch": offset + epochs, "provenance": provenance,
             "selection_identity": identity, "held_controller_state": held_state,
             "original_gate_normalization_metadata": normalization}, force_add=True)
+        if fixed_lambda is not None:
+            OmegaConf.update(stage_cfg, "training_arguments.accuracy_guided_stage.fixed_search_lambda",
+                             float(fixed_lambda), force_add=True)
         if resuming:
             OmegaConf.update(stage_cfg, "training_arguments.accuracy_guided_stage",
                 resumed_state["stages"][name]["stage_metadata"], merge=False)
@@ -532,6 +536,13 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
             record["epoch_events"].append({"epoch": epoch, "ledger": deepcopy(ledger),
                 "validation": {"accuracy": valid["valid_accuracy"], "ce_loss": valid["valid_ce_loss"]},
                 "train_L_gate_mean": train["train_L_gate_mean"]})
+            if fixed_lambda is not None:
+                event = history.last_epoch_event
+                if (event["alpha_used"] != fixed_lambda or event["alpha_next"] != fixed_lambda
+                        or event["controller_updates_enabled"] or event["alpha_semantics"] != "fixed_search_base"):
+                    raise AssertionError("Fixed-lambda search changed its coefficient or enabled feedback")
+                record["epoch_events"][-1].update(lambda_used=event["alpha_used"], lambda_next=event["alpha_next"],
+                    lambda_policy="fixed", controller_updates_enabled=False)
             if bounded_checkpoints:
                 path = history.checkpoints_dir / f"epoch_{epoch:04d}.pt"
                 keep = None
@@ -580,7 +591,8 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
         if scheduler_initializer is not None:
             kwargs["scheduler_initializer"] = initialize_scheduler
         if not structural:
-            kwargs.update(adaptive_epoch_offset=0, adaptive_reference_by_epoch=reference)
+            if fixed_lambda is None:
+                kwargs.update(adaptive_epoch_offset=0, adaptive_reference_by_epoch=reference)
             if stop_after_search_epoch is not None:
                 kwargs["stop_after_epoch"] = stop_after_search_epoch
             if resuming:

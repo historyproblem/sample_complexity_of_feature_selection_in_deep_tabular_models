@@ -30,6 +30,7 @@ from net_complexity.training.one_shot_pruning_config import compose_config, vali
 DEFAULT_CONFIG = ROOT / "configs/experiment/pruning_v3/stochastic_st_followup5.yaml"
 PROTOCOL = "pruning_v3_stochastic_st_followup5_v1"
 FULL4_PROTOCOL = "pruning_v3_stochastic_st_full4_v1"
+FIXED4_PROTOCOL = "pruning_v3_stochastic_st_fixed4_v1"
 INHERITANCE4_PROTOCOL = "pruning_v3_stochastic_st_inheritance4_v1"
 FULL3_PROTOCOL = "pruning_v3_stochastic_st_full3_v1"
 FULL2_PROTOCOL = "pruning_v3_stochastic_st_full2_v1"
@@ -45,14 +46,16 @@ def load_study(path):
     fields = {"protocol", "config", "reference_output", "output", "seed", "recoveries", "searches",
               "reference_sha256", "initializer_model_state_hash", "split_indices_hash"}
     timing = study.get("protocol") in {TIMING12_PROTOCOL, TIMING_RECOVERY8_PROTOCOL}
-    bounded = study.get("protocol") in {FULL4_PROTOCOL, INHERITANCE4_PROTOCOL, FULL3_PROTOCOL, FULL2_PROTOCOL, *RECOVERY_PROTOCOLS, TIMING12_PROTOCOL}
+    bounded = study.get("protocol") in {FULL4_PROTOCOL, FIXED4_PROTOCOL, INHERITANCE4_PROTOCOL, FULL3_PROTOCOL, FULL2_PROTOCOL, *RECOVERY_PROTOCOLS, TIMING12_PROTOCOL}
     require(set(study) == fields | ({"checkpoint_retention"} if bounded else set()), "Invalid followup fields")
     config_name = "experiment/pruning_v3/stochastic_st_timing" if timing else "experiment/pruning_v3/stochastic_st_inherited"
+    if study.get("protocol") == FIXED4_PROTOCOL:
+        config_name = "experiment/pruning_v3/stochastic_st_fixed"
     if study.get("protocol") == INHERITANCE4_PROTOCOL:
         config_name = "experiment/pruning_v3/stochastic_st_inheritance"
-    require(study["protocol"] in {PROTOCOL, FULL4_PROTOCOL, INHERITANCE4_PROTOCOL, FULL3_PROTOCOL, FULL2_PROTOCOL, *RECOVERY_PROTOCOLS, TIMING12_PROTOCOL}
+    require(study["protocol"] in {PROTOCOL, FULL4_PROTOCOL, FIXED4_PROTOCOL, INHERITANCE4_PROTOCOL, FULL3_PROTOCOL, FULL2_PROTOCOL, *RECOVERY_PROTOCOLS, TIMING12_PROTOCOL}
             and study["seed"] == 42 and study["config"] == config_name, "Invalid followup recipe")
-    counts = {PROTOCOL: (3, 2), FULL4_PROTOCOL: (0, 4), INHERITANCE4_PROTOCOL: (0, 4), FULL3_PROTOCOL: (0, 3), FULL2_PROTOCOL: (0, 2), RECOVERY3_PROTOCOL: (3, 0),
+    counts = {PROTOCOL: (3, 2), FULL4_PROTOCOL: (0, 4), FIXED4_PROTOCOL: (0, 4), INHERITANCE4_PROTOCOL: (0, 4), FULL3_PROTOCOL: (0, 3), FULL2_PROTOCOL: (0, 2), RECOVERY3_PROTOCOL: (3, 0),
               QUALITY_RECOVERY2_PROTOCOL: (2, 0), TIMING12_PROTOCOL: (0, 12), TIMING_RECOVERY8_PROTOCOL: (8, 0)}
     require((len(study["recoveries"]), len(study["searches"])) == counts[study["protocol"]], "Unexpected number of models")
     if bounded:
@@ -60,6 +63,10 @@ def load_study(path):
     ids = []
     for row in study["recoveries"] + study["searches"]:
         fields = {"id", "soft_drop", "hard_drop"}
+        if study["protocol"] == FIXED4_PROTOCOL:
+            fields.add("lambda_const")
+            require(row.get("lambda_const") in (.0001, .001, .01, .1)
+                    and row["soft_drop"] == .015 and row["hard_drop"] == .05, "Invalid fixed-lambda grid")
         if timing:
             fields |= {"lambda_init", "warmup"}
             require(type(row.get("warmup")) is int and row["warmup"] in (10, 15)
@@ -111,6 +118,8 @@ def load_study(path):
     if study["protocol"] == INHERITANCE4_PROTOCOL:
         require(len({(r["soft_drop"], r["hard_drop"]) for r in study["searches"]}) == 4,
                 "Inheritance ablation requires four different threshold settings")
+    if study["protocol"] == FIXED4_PROTOCOL:
+        require({r["lambda_const"] for r in study["searches"]} == {.0001, .001, .01, .1}, "Expected four distinct fixed lambdas")
     if study["protocol"] == TIMING12_PROTOCOL:
         combinations = {(row["warmup"], row["lambda_init"], row["soft_drop"]) for row in study["searches"]}
         require(combinations == set(product((10, 15), (.001, .01), (.005, .01, .015))), "Timing grid must contain all12 Cartesian combinations")
@@ -134,6 +143,10 @@ def configured(study, row, args):
         overrides += [f"model.lambda_coef={row['lambda_init']}",
                       f"training_arguments.adaptive_lambda.alpha_init={row['lambda_init']}",
                       f"training_arguments.adaptive_lambda.initial_search_warmup={row['warmup']}"]
+    if study["protocol"] == FIXED4_PROTOCOL:
+        overrides += [f"model.lambda_coef={row['lambda_const']}",
+                      f"training_arguments.adaptive_lambda.alpha_init={row['lambda_const']}",
+                      f"one_shot.fixed_search_lambda={row['lambda_const']}"]
     config = compose_config(study["config"], overrides, dense_source=reference)
     if args.device:
         config.device = args.device
@@ -189,6 +202,13 @@ def review_source(source, config, study, row, *, from_old_queue):
     if "expected_validation_accuracy" in row:
         require(math.isclose(review["validation_accuracy"], row["expected_validation_accuracy"], rel_tol=0, abs_tol=1e-12),
                 "Measured source validation differs: " + row["id"])
+    if study["protocol"] == FIXED4_PROTOCOL:
+        state = read_json(source / "one_shot_state.json")
+        events = state["stages"]["shared_search"]["epoch_events"]
+        require(len(events) == 60 and all(e.get("lambda_used") == row["lambda_const"]
+                and e.get("lambda_next") == row["lambda_const"]
+                and e.get("lambda_policy") == "fixed" and e.get("controller_updates_enabled") is False
+                for e in events), "Source did not use a fixed coefficient throughout all 60 epochs")
     payload = torch.load(source / "selected_checkpoint.pt", map_location="cpu", weights_only=True)
     require(payload["epoch"] == review["selected_epoch"]
             and state_hash(payload["model_state_dict"]) == review["selected_model_state_hash"] == payload["model_state_hash"],
@@ -387,7 +407,7 @@ def execute(study, args):
     search_only = args.stage == "search"
     require(study["protocol"] != TIMING12_PROTOCOL or args.stage in {"search", "inspect"},
             "Timing12 is search-only; recovery/test require a separate explicit launch")
-    require(not search_only or (study["protocol"] in {FULL4_PROTOCOL, INHERITANCE4_PROTOCOL, FULL3_PROTOCOL, FULL2_PROTOCOL, TIMING12_PROTOCOL} and not study["recoveries"]),
+    require(not search_only or (study["protocol"] in {FULL4_PROTOCOL, FIXED4_PROTOCOL, INHERITANCE4_PROTOCOL, FULL3_PROTOCOL, FULL2_PROTOCOL, TIMING12_PROTOCOL} and not study["recoveries"]),
             "Search-only requires a fresh full-model study without existing-source recoveries")
     new_epochs = (len(study["searches"]) * 60 if search_only else
                   len(study["recoveries"]) * 90 * len(branches) + len(study["searches"]) * (60 + 90 * len(branches)))
@@ -404,6 +424,7 @@ def execute(study, args):
             "models_in_order": [{"id": row["id"], "new_search_epochs": 0 if "source" in row else 60,
                                   "recovery_epochs": 0 if search_only else 90,
                                   "soft_drop": row["soft_drop"], "hard_drop": row["hard_drop"],
+                                  **({"lambda_const": row["lambda_const"]} if study["protocol"] == FIXED4_PROTOCOL else {}),
                                   **(timing_details(config) if study["protocol"] in {TIMING12_PROTOCOL, TIMING_RECOVERY8_PROTOCOL} else {})}
                                  for row, config in zip(rows, configs)]}
     if study["protocol"] == INHERITANCE4_PROTOCOL:

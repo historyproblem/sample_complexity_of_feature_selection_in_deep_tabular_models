@@ -70,16 +70,16 @@ def main(argv=None, *, default_config=DEFAULT_CONFIG, default_stage="run"):
     args.skip_wait, args.keep_epoch_checkpoints = True, False
     try:
         study = queue.load_study(args.config)
-        queue.require(study["protocol"] in {queue.FULL4_PROTOCOL, queue.INHERITANCE4_PROTOCOL, queue.FULL3_PROTOCOL, queue.FULL2_PROTOCOL, queue.TIMING12_PROTOCOL},
+        queue.require(study["protocol"] in {queue.FULL4_PROTOCOL, queue.FIXED4_PROTOCOL, queue.INHERITANCE4_PROTOCOL, queue.FULL3_PROTOCOL, queue.FULL2_PROTOCOL, queue.TIMING12_PROTOCOL},
                       "This launcher requires a fresh full-model or timing-grid configuration")
         queue.require(study["protocol"] != queue.TIMING12_PROTOCOL or args.stage in {"search", "inspect"},
                       "Timing12 is search-only; recovery/test require a separate explicit launch")
-        compact = study["protocol"] == queue.INHERITANCE4_PROTOCOL and not args.verbose_progress
+        compact = study["protocol"] in {queue.INHERITANCE4_PROTOCOL, queue.FIXED4_PROTOCOL} and not args.verbose_progress
         interval = args.heartbeat_seconds if args.heartbeat_seconds is not None else (120 if compact else 15)
         with progress_style(heartbeat_seconds=interval, detailed_epochs=not compact):
             if not args.dry_run and args.stage != "test":
                 prepare_reference(study, args)
-            if study["protocol"] == queue.INHERITANCE4_PROTOCOL and not args.dry_run and args.stage in {"run", "search"}:
+            if study["protocol"] in {queue.INHERITANCE4_PROTOCOL, queue.FIXED4_PROTOCOL} and not args.dry_run and args.stage in {"run", "search"}:
                 import torch
                 config = queue.configured(study, study["searches"][0], args)
                 print(f"[runtime] torch_cpu_threads={torch.get_num_threads()}; "

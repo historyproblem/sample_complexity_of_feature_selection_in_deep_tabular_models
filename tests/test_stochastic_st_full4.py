@@ -226,7 +226,8 @@ def test_missing_reference_blocks_before_queue_or_training(tmp_path, monkeypatch
     assert not (tmp_path / "new").exists()
 
 
-@pytest.mark.parametrize("config_path, count", [(full4.DEFAULT_CONFIG, 4), (STRONGER_CONFIG, 2), (QUALITY17M_CONFIG, 3)])
+@pytest.mark.parametrize("config_path, count", [(full4.DEFAULT_CONFIG, 4), (STRONGER_CONFIG, 2), (QUALITY17M_CONFIG, 3),
+    (queue.ROOT / "configs/experiment/pruning_v3/stochastic_st_fixed4.yaml", 4)])
 def test_each_model_finishes_recovery_and_test_before_next_search(tmp_path, monkeypatch, config_path, count):
     import net_complexity.training.one_shot_pruning as runtime
     from test_stochastic_st_followup import fake_cells

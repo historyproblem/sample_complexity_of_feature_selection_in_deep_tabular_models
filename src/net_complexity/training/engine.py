@@ -1787,6 +1787,12 @@ def train(model: nn.Module,
         run_history.training_ledger = training_ledger
     stage_metadata = OmegaConf.to_container(
         getattr(training_arguments, "accuracy_guided_stage", OmegaConf.create({})), resolve=True)
+    fixed_search_lambda = stage_metadata.get("fixed_search_lambda")
+    if fixed_search_lambda is not None:
+        if (stage_metadata.get("kind") != "search" or adaptive_lambda is not None
+                or not math.isfinite(fixed_search_lambda) or fixed_search_lambda <= 0
+                or _resolve_model_lambda_coef(model) != fixed_search_lambda):
+            raise ValueError("Fixed search requires a constant nonzero model coefficient and no adaptive controller")
     epoch_events_enabled = bool(stage_metadata) or isinstance(adaptive_lambda, AccuracyOnlyLambdaController)
     if stop_after_epoch is not None and stop_after_epoch < total_epochs:
         if run_history is None or not epoch_events_enabled:
@@ -1898,7 +1904,7 @@ def train(model: nn.Module,
             diagnostic_observer=diagnostic_observer,
         )
         training_ledger["global_training_epoch"] += 1
-        if adaptive_lambda is not None:
+        if adaptive_lambda is not None or fixed_search_lambda is not None:
             training_ledger["search_epochs_consumed"] += 1
         train_time = perf_counter() - train_started_at
 
@@ -1994,7 +2000,11 @@ def train(model: nn.Module,
             held_alpha = held_state["runtime"]["lambda_coef"] if held_state is not None else None
             if adaptive_lambda is None:
                 controller_metrics.update(adaptive_lambda_action="hold",
-                    adaptive_lambda_reason="physical_recovery_no_gates")
+                    adaptive_lambda_reason="fixed_search_lambda" if fixed_search_lambda is not None else "physical_recovery_no_gates")
+                if fixed_search_lambda is not None:
+                    controller_metrics["local_search_epoch"] = training_ledger["search_epochs_consumed"]
+            fixed_state = ({"policy": "fixed_search_lambda", "runtime": {"lambda_coef": fixed_search_lambda}}
+                           if fixed_search_lambda is not None else None)
             clocks = {"global_training_epoch": training_ledger["global_training_epoch"],
                 "search_epochs_consumed": training_ledger["search_epochs_consumed"],
                 "local_search_epoch": (controller_metrics.get("local_search_epoch", 0))}
@@ -2003,8 +2013,9 @@ def train(model: nn.Module,
                 "alpha_used": (held_alpha if held_state is not None
                                else best_checkpoint_extra_state["model_lambda_coef"]),
                 "alpha_next": (held_alpha if held_state is not None else _resolve_model_lambda_coef(model)),
-                "alpha_semantics": "held_base_no_gate_penalty" if held_state is not None else "search_base",
-                "controller_after_feedback": held_state if held_state is not None else controller_state,
+                "alpha_semantics": ("held_base_no_gate_penalty" if held_state is not None else
+                                    "fixed_search_base" if fixed_state is not None else "search_base"),
+                "controller_after_feedback": held_state if held_state is not None else fixed_state or controller_state,
                 "controller_updates_enabled": adaptive_lambda is not None,
                 "controller_feedback": deepcopy(controller_metrics),
                 "survivor_channel_metrics": survivor_metrics,

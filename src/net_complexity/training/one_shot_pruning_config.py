@@ -7,6 +7,7 @@ feasible search checkpoint.
 from __future__ import annotations
 
 from pathlib import Path
+from copy import deepcopy
 import json
 import re
 
@@ -84,7 +85,7 @@ def compose_config(config_name=CONFIG_NAME, overrides=None, *, dense_source=None
 
 def to_v3_config(config):
     """Copy the shared engine/reference schema, never mutate the caller's config."""
-    plain = OmegaConf.to_container(config, resolve=True) if OmegaConf.is_config(config) else dict(config)
+    plain = OmegaConf.to_container(config, resolve=True) if OmegaConf.is_config(config) else deepcopy(dict(config))
     _require(isinstance(plain, dict) and "one_shot" in plain, "one_shot mapping is required")
     one = plain.pop("one_shot")
     if one.get("protocol") in {
@@ -94,6 +95,10 @@ def to_v3_config(config):
         # only its historical restart token. The one-shot adapter validates the
         # truthful public token before normalizing this private compatibility copy.
         plain["accuracy_guided"]["stage_plan"][2]["restart_policy"] = "adamw_cosine_restart"
+    if "fixed_search_lambda" in one:
+        # The shared schema is an adaptive blueprint. The public one-shot config
+        # and actual search stage explicitly disable feedback for this comparator.
+        plain["training_arguments"]["adaptive_lambda"]["enabled"] = True
     return OmegaConf.create(plain)
 
 
@@ -104,6 +109,7 @@ def validate_config(config):
     _require(isinstance(one, dict), "one_shot mapping is required")
     protocol = one.get("protocol")
     if protocol == ABLATION_PROTOCOL:
+        fixed = "fixed_search_lambda" in one
         timing = "lambda_timing_ablation" in one
         if timing:
             _require(one["lambda_timing_ablation"] == TIMING_ABLATION, "unknown lambda timing ablation")
@@ -115,6 +121,8 @@ def validate_config(config):
         }
         if timing:
             _keys.add("lambda_timing_ablation")
+        if fixed:
+            _keys.add("fixed_search_lambda")
         _require(set(one) == _keys, "size-ablation fields differ")
         block = plain["model"]["backbone"]["resnet_block"]
         internal = block.get("gate_internal_width") is True and block.get("gate_output") is False
@@ -125,6 +133,15 @@ def validate_config(config):
                      "stochastic size ablations require internal gates, Gumbel beta=1 and temperature=1")
         inherited_stochastic = (internal and block.get("train_gate_mode") == "gumbel_hard"
                                 and one["branches"] == ["inherited"])
+        if fixed:
+            _require(not timing and inherited_stochastic, "fixed lambda is an inherited-only stochastic ablation")
+            _require(plain["training_arguments"]["adaptive_lambda"]["enabled"] is False,
+                     "fixed search must explicitly disable adaptive feedback")
+            _require(type(one["fixed_search_lambda"]) in (int, float)
+                     and one["fixed_search_lambda"] in (0.0001, 0.001, 0.01, 0.1)
+                     and plain["model"]["lambda_coef"] == one["fixed_search_lambda"]
+                     and plain["training_arguments"]["adaptive_lambda"]["alpha_init"] == one["fixed_search_lambda"],
+                     "fixed search lambda must match the approved coefficient")
         paired_stochastic = (internal and block.get("train_gate_mode") == "gumbel_hard"
                              and one["branches"] == ["inherited", "scratch"])
         random_stochastic = (internal and block.get("train_gate_mode") == "gumbel_hard"
@@ -155,7 +172,7 @@ def validate_config(config):
                  and plain["optimizer"]["weight_decay"] == 0.0005
                  and plain["scheduler"]["eta_min"] == 0, "size-ablation optimizer recipe changed")
         adaptive = plain["training_arguments"]["adaptive_lambda"]
-        allowed_initial = (0.001, 0.01) if timing else (0.001,)
+        allowed_initial = (0.0001, 0.001, 0.01, 0.1) if fixed else ((0.001, 0.01) if timing else (0.001,))
         _require(adaptive["alpha_init"] in allowed_initial and adaptive["alpha_min"] == 1e-8
                  and adaptive["alpha_max"] == 80,
                  "size-ablation lambda initialization and bounds differ from the authorized study")
@@ -478,6 +495,9 @@ def resolved_one_shot(config, *, check_inputs=True, output_root=None):
         "iterative_recovery_guard_executed": False,
         "final_test": "separate frozen physical evaluation; never training or selection",
     }
+    if "fixed_search_lambda" in one:
+        execution.update(search_lambda_policy="fixed", fixed_search_lambda=one["fixed_search_lambda"],
+                         search_controller_updates_enabled=False)
     selection_bn_batches = search_selection_bn_batches(config)
     if selection_bn_batches:
         start, end = search_selection_bounds(config)
@@ -504,7 +524,7 @@ def resolved_one_shot(config, *, check_inputs=True, output_root=None):
             "scratch_optimizer_state": "fresh",
             "branch_scheduler": "independent new cosine schedule for final_epochs",
         })
-        handoff = {"source": "one selected adaptive search checkpoint and learned mask",
+        handoff = {"source": "one selected search checkpoint and learned mask",
                    "inherited": execution["inherited_initialization"],
                    "scratch": execution["scratch_initialization"],
                    "gate_reentry": None, "controller_rebase": None,
@@ -549,7 +569,7 @@ def resolved_one_shot(config, *, check_inputs=True, output_root=None):
             "paired_recovery_seeds": [repeat["training_seed"] for repeat in one["repeats"]],
             "execution_order": [branch["id"] for branch in branches],
         })
-        handoff = {"source": "one selected adaptive search checkpoint and learned mask",
+        handoff = {"source": "one selected search checkpoint and learned mask",
                    "model_state": "identical selected surviving state for every branch",
                    "gate_reentry": None, "controller_rebase": None,
                    "methods": one["methods"]}

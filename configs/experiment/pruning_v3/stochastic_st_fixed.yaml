@@ -1,0 +1,12 @@
+# @package _global_
+# Explicit fixed-lambda comparator. Stage runtime disables feedback, not sparsity.
+defaults:
+  - /experiment/pruning_v3/stochastic_st_inherited
+  - _self_
+
+training_arguments:
+  adaptive_lambda:
+    enabled: false
+
+one_shot:
+  fixed_search_lambda: 0.001
