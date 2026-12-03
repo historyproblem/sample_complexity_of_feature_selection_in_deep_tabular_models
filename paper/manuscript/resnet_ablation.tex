@@ -10,40 +10,48 @@ Figure~\ref{fig:resnet-cifar-ablations} summarizes these studies.
 
 \begin{figure*}[t]
   \centering
-  \includegraphics[width=\textwidth]{figures/resnet50_cifar10_ablations.pdf}
-  \caption{Three ResNet-50/CIFAR-10 diagnostics. Labels give physical
-    parameter counts. Only the weight-initialization pair fixes the
-    architecture and search checkpoint; selection and gate-placement
-    comparisons use different architectures or training protocols.}
+  \includegraphics[width=\textwidth]{figures/resnet50_cifar10_weight_inheritance.pdf}
+  \\[0.6em]
+  \includegraphics[width=0.82\textwidth]{figures/resnet50_cifar10_historical_diagnostics.pdf}
+  \caption{Weight inheritance on ResNet-50/CIFAR-10. Across the model
+    sizes shown, keeping the weights learned during search gives higher
+    test accuracy than training the same pruned architecture from scratch.
+    The lower panels compare channel selection and gate placement.}
   \label{fig:resnet-cifar-ablations}
-  \Description{Three panels compare inherited and random weights,
-    adaptive and historical random selection recipes, and internal and
-    output gates. No uncertainty intervals are implied.}
+  \Description{The upper panel compares inherited weights and random
+    initialization for five fixed architectures with 5.964 to 21.363 million
+    parameters. Inherited weights have higher official test accuracy in
+    all five pairs. The two lower panels retain the historical channel
+    selection and gate-placement comparisons.}
 \end{figure*}
 
 
 % E1
 \paragraph{Weight inheritance.}
-We fix a pruned architecture with 17{,}321{,}706 parameters and
-compare inherited and randomly initialized weights. Both branches
-use the same 60-epoch search result followed by 90 epochs of recovery.
-Inherited weights reach 93.77\% test accuracy, compared with
-92.95\% from random initialization, a difference of
-0.82 percentage points (Table~\ref{tab:ablation-weights}).
-This result concerns one selected architecture and one search result;
-it does not establish an advantage across architectures or training seeds.
+Across the five model sizes shown, inheriting weights after search
+consistently improves test accuracy. We think this is because the surviving
+channels already provide a good starting point. Recovery mainly needs to
+adapt their weights to compensate for the removed channels. With random
+initialization, the same channels must learn to solve the task together
+from the beginning.
 
 \begin{table}[t]
   \centering
-  \caption{Recovery initialization for a fixed architecture.
-    Accuracy is reported in percent.}
+  \caption{Weight inheritance across five pruned architectures.
+    Accuracy is measured on the official CIFAR-10 test set in percent.
+    $\Delta$ is inherited minus random initialization in percentage points.}
   \label{tab:ablation-weights}
-  \begin{tabular}{@{}lrr@{}}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}rrrr@{}}
     \toprule
-    Initialization & Validation & Test \\
+    Params (M) & Inherited & Random init. & $\Delta$ \\
     \midrule
-    Inherited weights & 94.38 & 93.77 \\
-    Random weights & 93.82 & 92.95 \\
+    5.964 & 93.29 & 92.88 & +0.41 \\
+    6.450 & 93.48 & 92.47 & +1.01 \\
+    9.081 & 93.51 & 93.05 & +0.46 \\
+    16.678 & 93.48 & 93.01 & +0.47 \\
+    21.363 & 93.46 & 93.18 & +0.28 \\
     \bottomrule
   \end{tabular}
 \end{table}

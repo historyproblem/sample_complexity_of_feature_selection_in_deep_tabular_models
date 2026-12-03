@@ -416,9 +416,25 @@ g^{\mathrm{hard}}_{l,c}
 \widetilde{g}_{l,c}.
 \end{equation}
 
-This construction uses binary masks in the forward pass
-and gradients of the relaxation in the backward pass.
+Figure~\ref{fig:channel-gate-sampling} shows how a sampled binary gate
+either passes its feature map unchanged or sets it to zero.
+During backpropagation, the straight-through estimator uses the soft
+relaxation computed from the same Gumbel draw.
 The resulting gradient estimator is biased.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.90\textwidth]{figures/cart_schema.jpg}
+  \caption{Channel-wise gating during mask search. The decimal scores
+    are opening probabilities before sampling. The forward threshold of
+    one half applies to the softmax probability after Gumbel perturbation.
+    The right stack shows only active maps. The tensor retains its full
+    width during training.}
+  \Description{Each channel has a binary gate that passes or zeros its
+    entire feature map. The feedback arrow shows the gradient path through
+    the soft relaxation used in the same forward pass.}
+  \label{fig:channel-gate-sampling}
+\end{figure*}
 
 \subsection{Channel Sparsity Regularization}
 
@@ -869,16 +885,19 @@ test inference follows the protocols described above.
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\textwidth]{figures/mobilenetv2_tinyimagenet200_tradeoff.pdf}
-\caption{MobileNetV2 on TinyImageNet-200. Physical sizes of fixed
-networks, including all seven one-pass settings and ten iterative
-recovery models. Lines connect successive cycles; the square marks the
-final cycle and crosses denote independent one-pass settings.
+\caption{MobileNetV2 on TinyImageNet-200. Each series has one color and
+all models use circular markers. Ours: iterative shows ten recovery
+models; Ours: one pass shows seven independent settings. Faint lines
+connect points within each series in increasing parameter-count order;
+they do not denote successive cycles. Fixed networks use physical sizes.
 Dynamic methods retain all 2.48M backbone parameters; active counts
-are test means for AIG and expectations for SD. The dotted line is the
-dense baseline. Training budgets differ.}
-\Description{One plot compares iterative and one-pass MobileNetV2 pruning,
-AutoPruner, DepGraph, the dense baseline, AIG and SD. Fixed networks use
-physical parameter counts; AIG and SD use active counts.}
+are test means for AIG and expectations for SD. Training budgets differ.}
+\Description{Test accuracy versus parameter count for 44 models in seven
+color-coded series: Ours iterative, Ours one pass, DepGraph, Stochastic Depth, AutoPruner,
+ConvNet-AIG and Baseline. All points are circles; faint lines connect
+each series' points sorted by size. Our iterative and one-pass models
+form separate series with ten and seven points, respectively. Fixed
+networks use physical parameter counts; AIG and SD use active counts.}
 \label{fig:mbv2-tin-tradeoff}
 \end{figure*}
 

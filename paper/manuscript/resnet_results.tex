@@ -3,24 +3,26 @@
 \begin{figure*}[t]
   \centering
   \includegraphics[width=\textwidth]{figures/resnet50_cifar10_selected.pdf}
-  \caption{ResNet-50 on CIFAR-10. Fixed networks: the existing one-shot
-    results, all 30 iterative channel-pruning models, AutoPruner and
-    DepGraph (random importance). Lines follow cycle order and squares
-    mark final iterative models. The hollow diamond is a coordinate-wise
-    mean of two selected same-seed runs out of eight; it is not a deployed
-    network. Dynamic baselines retain the full backbone: AIG counts
-    are validation means and SD counts are expectations. Training budgets
-    and historical accuracy aggregation differ.}
+  \caption{ResNet-50 on CIFAR-10.
+    Ours uses sampled straight-through gates during search and inherits
+    surviving weights for gate-free recovery. Colors identify methods;
+    faint lines connect points by increasing parameter count and do not
+    indicate pruning order. Fixed networks use physical parameter counts;
+    Stochastic Depth uses expected active counts and AIG uses
+    validation-mean active counts. Both dynamic methods retain the full
+    backbone in storage. Historical training protocols differ.}
   \label{fig:resnet-cifar-tradeoff}
-  \Description{One plot compares three iterative ResNet channel-pruning
-    trajectories, the one-shot models, structural-pruning comparators and
-    dynamic baselines, using physical or active parameter counts.}
+  \Description{Test accuracy versus reported parameter count for eight
+    method series, with identical circular markers and a different color
+    for each method. Ours contains eight stochastic-ST results;
+    Ours iterative channels and Ours iterative layers identify the
+    two historical iterative series of our method.}
 \end{figure*}
 
 \paragraph{One-shot pruning.}
-Figure~\ref{fig:resnet-cifar-tradeoff} and Table~\ref{tab:resnet-cifar-all}
-show the trade-off between accuracy and model size for ResNet-50 on
-CIFAR-10. The dense
+Figure~\ref{fig:resnet-cifar-tradeoff} shows the stochastic-ST
+comparison. Table~\ref{tab:resnet-cifar-all} reports the earlier one-shot
+sweeps and comparator measurements. The dense
 baseline achieves 93.93\% test accuracy with 23.547M parameters.
 
 Our 4.660M-parameter model achieves 93.31\% accuracy, reducing the
@@ -39,7 +41,7 @@ Stochastic Depth reaches up to 94.84\% accuracy but retains all
 
 \paragraph{Iterative channel pruning.}
 Three channel-pruning trajectories in
-Figure~\ref{fig:resnet-cifar-tradeoff} contain ten
+Figure~\ref{fig:additional-pruning-trajectories}(b) contain ten
 models each, ordered by cycle rather than by notebook row order.
 The threshold series $\tau=0.7$ reaches 92.1\% at 5.325M
 parameters before declining to 87.8\% at 3.220M in its final
