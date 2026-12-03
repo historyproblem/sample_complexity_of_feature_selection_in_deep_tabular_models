@@ -1,0 +1,9 @@
+# @package _global_
+# E5: random channel identities, trained source weights, no new search.
+defaults:
+  - /experiment/pruning_v3/ablations_internal_stochastic_st
+  - _self_
+
+one_shot:
+  branches: [random]
+  random_mask_seed: 42

@@ -21,8 +21,15 @@ def build_ablation_branches(config, carrier, learned_mask, identity, *, search_o
         models = {"inherited": inherited}
         report = {}
     else:
-        inherited, scratch, report = build_physical_branches(config, carrier, learned_mask, identity)
-        models = {"inherited": inherited, "scratch": scratch}
+        if "scratch" in config.one_shot.branches:
+            inherited, scratch, report = build_physical_branches(config, carrier, learned_mask, identity)
+            models = {"inherited": inherited, "scratch": scratch}
+        else:
+            # Keep the learned model only as an untrained export reference.
+            # resolved_branch_plan executes the requested random branch alone.
+            with isolated_diagnostic_rng():
+                inherited = build_structural(to_v3_config(config), carrier, learned_mask).cpu()
+            models, report = {"inherited": inherited}, {}
         if "random" in config.one_shot.branches:
             random_mask = make_matched_random_mask(
                 carrier, learned_mask, seed=int(config.one_shot.random_mask_seed),

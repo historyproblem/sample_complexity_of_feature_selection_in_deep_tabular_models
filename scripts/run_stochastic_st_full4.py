@@ -25,7 +25,7 @@ def matching_reference(source, study):
 def prepare_reference(study, args):
     output = Path(args.output or queue.ROOT / study["output"]).resolve()
     candidates = [Path(args.dense_source or queue.ROOT / study["reference_output"]).resolve(), output / "reference_inputs"]
-    if study["protocol"] == queue.INHERITANCE4_PROTOCOL and not args.dense_source:
+    if not args.dense_source:
         candidates.extend(queue.ROOT / path for path in (
             "outputs/baseline/one_shot_dense_reference_seed42",
             "outputs/runs/epoch_split_dense_reference_seed42_fresh",

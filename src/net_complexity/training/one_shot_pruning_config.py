@@ -127,8 +127,10 @@ def validate_config(config):
                                 and one["branches"] == ["inherited"])
         paired_stochastic = (internal and block.get("train_gate_mode") == "gumbel_hard"
                              and one["branches"] == ["inherited", "scratch"])
+        random_stochastic = (internal and block.get("train_gate_mode") == "gumbel_hard"
+                             and one["branches"] == ["random"])
         _require(not timing or inherited_stochastic, "timing grid requires inherited-only internal stochastic ST")
-        _require(inherited_stochastic or paired_stochastic
+        _require(inherited_stochastic or paired_stochastic or random_stochastic
                  or one["branches"] == (["inherited", "scratch", "random"] if internal else ["inherited"]),
                  "size-ablation branches differ from the gate placement")
         _require(one["inherited_optimizer_state"] == "fresh", "all size-ablation optimizers must be fresh")

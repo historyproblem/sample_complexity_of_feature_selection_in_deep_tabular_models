@@ -1,7 +1,6 @@
 """Console-only one-shot progress; no tensor operations or training state writes."""
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
-from datetime import datetime
 import math
 import threading
 import time
@@ -48,7 +47,7 @@ def progress_message(stage, message):
     if profile is not None:
         stage = f"profile={profile} {stage}"
     try:
-        print(f"[{datetime.now():%H:%M:%S}] [{stage}] {message}", flush=True)
+        print(f"[{stage}] {message}", flush=True)
     except (OSError, ValueError):
         # A closed terminal must not cancel an otherwise valid training run.
         pass

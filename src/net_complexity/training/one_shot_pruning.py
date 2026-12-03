@@ -322,6 +322,9 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
     """Execute one shared search/export and, unless requested otherwise, compact branches."""
     if search_only and reuse_search_from is not None:
         raise ValueError("search_only and reuse_search_from are mutually exclusive")
+    random_only = list(config.one_shot.get("branches", [])) == ["random"]
+    if random_only and reuse_search_from is None:
+        raise ValueError("Random-only recovery requires a completed search; new search training is forbidden")
     if bounded_checkpoints:
         start, end = search_selection_bounds(config)
         if (str(config.one_shot.protocol) != ABLATION_PROTOCOL or search_selection_bn_batches(config)
@@ -350,7 +353,10 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
     device, seed = str(cfg.device), int(cfg.seed)
     if device.startswith("cuda") and not torch.cuda.is_available():
         raise RuntimeError("CUDA requested but unavailable; no silent CPU full run.")
-    with phase_progress("shared_search", "loading the zero-epoch initializer into the gated model"):
+    initialization_stage = "source" if reuse_search_from is not None else "shared_search"
+    initialization_message = ("preparing full-width carrier for the existing search checkpoint"
+                              if reuse_search_from is not None else "loading the zero-epoch initializer into the gated model")
+    with phase_progress(initialization_stage, initialization_message):
         set_random_seed(seed)
         carrier = instantiate(cfg.model)
         initial = torch.load(cfg.accuracy_guided.initializer.path, map_location="cpu", weights_only=True)
@@ -871,7 +877,8 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
                 branch_models, initialization = build_planned_physical_branches(
                     config, selected_carrier, mask, identity, search_only=search_only,
                 )
-            export_model = branch_models[branch_plan[0]["id"]]
+            export_name = "inherited" if random_only else branch_plan[0]["id"]
+            export_model = branch_models[export_name]
             if sum(p.numel() for p in export_model.parameters()) != selected["physical_cost"]:
                 raise AssertionError("Selected cost estimate differs from the actual compact tensors.")
             export_dir = output_root / "export_only"
@@ -1005,7 +1012,16 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
                 )
                 branch_calibration[name] = calibration
 
-            export_name = branch_plan[0]["id"]
+            if export_name not in branch_calibration:
+                # The learned control is already trained in the source study.
+                # Its reference export stays pre-BN; only random is calibrated/trained.
+                branch_calibration[export_name] = {
+                    "requested_batches": 0, "batches": 0, "forward_examples": 0,
+                    "wall_seconds": 0.0, "purpose": "untrained_learned_reference_export",
+                    "validation_after": report["physical_validation_before_bn_calibration"],
+                    "trainable_weights_unchanged": True,
+                    "state_hash_after": state_hash(export_model.state_dict()),
+                }
             export_calibration = branch_calibration[export_name]
             physical_hash = state_hash(export_model.state_dict())
             report.update(
