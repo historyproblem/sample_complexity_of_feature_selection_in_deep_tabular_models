@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from launch_pruning_ablations import inspect_search
 from pruning_recovery_matrix import SOURCE_FILES, canonical, digest, object_hash, read_json, require, write_json
 from net_complexity.training.one_shot_progress import progress_profile
-from net_complexity.training.one_shot_pruning_config import compose_config, validate_config, validate_inputs
+from net_complexity.training.one_shot_pruning_config import FIXED_LAMBDA_GRIDS, FIXED_SEARCH_LAMBDAS, compose_config, validate_config, validate_inputs
 
 DEFAULT_CONFIG = ROOT / "configs/experiment/pruning_v3/stochastic_st_followup5.yaml"
 PROTOCOL = "pruning_v3_stochastic_st_followup5_v1"
@@ -65,7 +65,7 @@ def load_study(path):
         fields = {"id", "soft_drop", "hard_drop"}
         if study["protocol"] == FIXED4_PROTOCOL:
             fields.add("lambda_const")
-            require(row.get("lambda_const") in (.0001, .001, .01, .1)
+            require(row.get("lambda_const") in FIXED_SEARCH_LAMBDAS
                     and row["soft_drop"] == .015 and row["hard_drop"] == .05, "Invalid fixed-lambda grid")
         if timing:
             fields |= {"lambda_init", "warmup"}
@@ -119,7 +119,8 @@ def load_study(path):
         require(len({(r["soft_drop"], r["hard_drop"]) for r in study["searches"]}) == 4,
                 "Inheritance ablation requires four different threshold settings")
     if study["protocol"] == FIXED4_PROTOCOL:
-        require({r["lambda_const"] for r in study["searches"]} == {.0001, .001, .01, .1}, "Expected four distinct fixed lambdas")
+        require(any({r["lambda_const"] for r in study["searches"]} == set(grid)
+                    for grid in FIXED_LAMBDA_GRIDS), "Expected one complete approved four-lambda grid")
     if study["protocol"] == TIMING12_PROTOCOL:
         combinations = {(row["warmup"], row["lambda_init"], row["soft_drop"]) for row in study["searches"]}
         require(combinations == set(product((10, 15), (.001, .01), (.005, .01, .015))), "Timing grid must contain all12 Cartesian combinations")

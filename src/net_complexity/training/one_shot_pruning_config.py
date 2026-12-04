@@ -20,6 +20,8 @@ from .accuracy_guided_config import (
 
 PROTOCOL = "pruning_v3_one_shot_60_90"
 ABLATION_PROTOCOL = "pruning_v3_size_ablations_60_90"
+FIXED_LAMBDA_GRIDS = ((0.0001, 0.001, 0.01, 0.1), (0.25, 0.5, 1.0, 2.0))
+FIXED_SEARCH_LAMBDAS = tuple(value for grid in FIXED_LAMBDA_GRIDS for value in grid)
 TIMING_ABLATION = "warmup_init_grid_v1"
 HANDOFF_PROTOCOL = "pruning_v3_optimizer_scheduler_handoff_60_90"
 MAPPED_REPEATS_PROTOCOL = "pruning_v3_mapped_optimizer_fresh_scheduler_repeats2_60_90"
@@ -138,7 +140,7 @@ def validate_config(config):
             _require(plain["training_arguments"]["adaptive_lambda"]["enabled"] is False,
                      "fixed search must explicitly disable adaptive feedback")
             _require(type(one["fixed_search_lambda"]) in (int, float)
-                     and one["fixed_search_lambda"] in (0.0001, 0.001, 0.01, 0.1)
+                     and one["fixed_search_lambda"] in FIXED_SEARCH_LAMBDAS
                      and plain["model"]["lambda_coef"] == one["fixed_search_lambda"]
                      and plain["training_arguments"]["adaptive_lambda"]["alpha_init"] == one["fixed_search_lambda"],
                      "fixed search lambda must match the approved coefficient")
@@ -172,7 +174,7 @@ def validate_config(config):
                  and plain["optimizer"]["weight_decay"] == 0.0005
                  and plain["scheduler"]["eta_min"] == 0, "size-ablation optimizer recipe changed")
         adaptive = plain["training_arguments"]["adaptive_lambda"]
-        allowed_initial = (0.0001, 0.001, 0.01, 0.1) if fixed else ((0.001, 0.01) if timing else (0.001,))
+        allowed_initial = FIXED_SEARCH_LAMBDAS if fixed else ((0.001, 0.01) if timing else (0.001,))
         _require(adaptive["alpha_init"] in allowed_initial and adaptive["alpha_min"] == 1e-8
                  and adaptive["alpha_max"] == 80,
                  "size-ablation lambda initialization and bounds differ from the authorized study")

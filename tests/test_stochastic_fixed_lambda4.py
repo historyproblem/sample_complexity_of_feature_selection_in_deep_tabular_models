@@ -5,6 +5,7 @@ import sys
 from omegaconf import OmegaConf
 import pytest
 import torch
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -24,12 +25,16 @@ def cpu_thread():
     torch.set_num_threads(n)
 
 
-def test_constant_grid_budget_and_exact_control_recipe(tmp_path):
-    study = queue.load_study(CONFIG)
-    plan = launcher.main(["--config", str(CONFIG), "--dry-run", "--output", str(tmp_path / "absent")])
+@pytest.mark.parametrize("config,values", [
+    (CONFIG, [.0001, .001, .01, .1]),
+    (ROOT / "configs/experiment/pruning_v3/stochastic_st_fixed_stronger4.yaml", [.25, .5, 1., 2.]),
+])
+def test_constant_grid_budget_and_exact_control_recipe(tmp_path, config, values):
+    study = queue.load_study(config)
+    plan = launcher.main(["--config", str(config), "--dry-run", "--output", str(tmp_path / "absent")])
     assert plan["models"] == plan["new_searches"] == 4 and plan["new_training_epochs"] == 600
     assert plan["recovery_branches_per_model"] == ["inherited"] and plan["test_after_each_model"]
-    assert [r["lambda_const"] for r in plan["models_in_order"]] == [.0001, .001, .01, .1]
+    assert [r["lambda_const"] for r in plan["models_in_order"]] == values
     for row in study["searches"]:
         cfg = queue.configured(study, row, arguments(None))
         expected = compose_config("experiment/pruning_v3/stochastic_st_inherited", [
@@ -44,7 +49,7 @@ def test_constant_grid_budget_and_exact_control_recipe(tmp_path):
     assert not (tmp_path / "absent").exists()
 
 
-@pytest.mark.parametrize("value", [.0001, .001, .01, .1])
+@pytest.mark.parametrize("value", [.0001, .001, .01, .1, .25, .5, 1., 2.])
 def test_actual_search_is_constant_with_penalty_and_recovery_has_no_gates(tmp_path, monkeypatch, value):
     import net_complexity.training.one_shot_pruning as runtime
     import net_complexity.training.engine as engine
@@ -97,3 +102,13 @@ def test_legacy_schema_adapter_does_not_mutate_public_fixed_policy():
         shared = to_v3_config(value)
         assert shared.training_arguments.adaptive_lambda.enabled is True
         assert OmegaConf.create(value).training_arguments.adaptive_lambda.enabled is False
+
+
+@pytest.mark.parametrize("last_value", [0.1, 1.0, 10.0])
+def test_stronger_grid_rejects_mixing_duplicates_and_unapproved_constants(tmp_path, last_value):
+    study = queue.load_study(ROOT / "configs/experiment/pruning_v3/stochastic_st_fixed_stronger4.yaml")
+    study["searches"][-1]["lambda_const"] = last_value
+    path = tmp_path / "changed.yaml"
+    path.write_text(yaml.safe_dump(study))
+    with pytest.raises(ValueError):
+        queue.load_study(path)
