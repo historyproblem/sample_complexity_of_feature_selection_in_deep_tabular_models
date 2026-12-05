@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import run_stochastic_st_full4 as full4
 import run_stochastic_st_followup as queue
 import stochastic_pruning_test
+import run_stochastic_st_large_search3 as large3
 
 
 STRONGER_CONFIG = ROOT / "configs/experiment/pruning_v3/stochastic_st_stronger2.yaml"
@@ -60,20 +61,24 @@ def test_three_model_manifest_rejects_other_counts(tmp_path, count):
         queue.load_study(path)
 
 
-def test_independent_four_search_budget_and_hard_only_recipe_diff(tmp_path):
-    result = full4.main(["--config", str(INDEPENDENT_CONFIG), "--stage", "search", "--dry-run",
+@pytest.mark.parametrize("config,thresholds", [
+    (INDEPENDENT_CONFIG, [.005, .01, .02, .03]),
+    (large3.DEFAULT_CONFIG, [.0032, .0036, .004]),
+])
+def test_independent_four_search_budget_and_hard_only_recipe_diff(tmp_path, config, thresholds):
+    count = len(thresholds)
+    result = full4.main(["--config", str(config), "--stage", "search", "--dry-run",
                          "--output", str(tmp_path / "absent"),
                          "--reference-archive", str(tmp_path / "missing.tar.gz")])
-    assert result["models"] == result["new_searches"] == 4
-    assert result["new_training_epochs"] == 240 and result["per_model_total_epochs"] == 150
+    assert result["models"] == result["new_searches"] == count
+    assert result["new_training_epochs"] == 60 * count and result["per_model_total_epochs"] == 150
     assert result["existing_search_recoveries"] == 0 and result["recovery_branches_per_model"] == []
     assert result["test_after_each_model"] is False and result["wait_for_original_search_process"] is False
     assert result["bounded_epoch_checkpoints"] is True
-    assert [(r["new_search_epochs"], r["recovery_epochs"]) for r in result["models_in_order"]] == [(60, 0)] * 4
-    assert [(r["soft_drop"], r["hard_drop"]) for r in result["models_in_order"]] == [
-        (.00025, .005), (.00025, .01), (.00025, .02), (.00025, .03)]
+    assert [(r["new_search_epochs"], r["recovery_epochs"]) for r in result["models_in_order"]] == [(60, 0)] * count
+    assert [(r["soft_drop"], r["hard_drop"]) for r in result["models_in_order"]] == [(.00025, hard) for hard in thresholds]
     previous = queue.load_study(full4.DEFAULT_CONFIG)
-    study = queue.load_study(INDEPENDENT_CONFIG)
+    study = queue.load_study(config)
     assert study["reference_sha256"] == previous["reference_sha256"]
     assert study["initializer_model_state_hash"] == previous["initializer_model_state_hash"]
     assert study["split_indices_hash"] == previous["split_indices_hash"]
@@ -87,10 +92,11 @@ def test_independent_four_search_budget_and_hard_only_recipe_diff(tmp_path):
     assert not (tmp_path / "absent").exists()
 
 
-def test_search_stage_never_recovers_or_tests_and_reuses_finished_sources(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("config,count", [(INDEPENDENT_CONFIG, 4), (large3.DEFAULT_CONFIG, 3)])
+def test_search_stage_never_recovers_or_tests_and_reuses_finished_sources(tmp_path, monkeypatch, capsys, config, count):
     import net_complexity.training.one_shot_pruning as runtime
     from test_stochastic_st_followup import fake_cells
-    study = queue.load_study(INDEPENDENT_CONFIG)
+    study = queue.load_study(config)
     output = tmp_path / "queue"
     cells = fake_cells(study, output)
     monkeypatch.setattr(full4, "prepare_reference", lambda *a: None)
@@ -111,22 +117,22 @@ def test_search_stage_never_recovers_or_tests_and_reuses_finished_sources(tmp_pa
         queue.write_json(path / "selection.json", {"pruning_mask": {
             "backbone.layer4.2.mid1_gumbel_layer": list(range(index * 128))}})
     monkeypatch.setattr(runtime, "run_one_shot_pruning", run)
-    command = ["--config", str(INDEPENDENT_CONFIG), "--stage", "search", "--output", str(output)]
+    command = ["--config", str(config), "--stage", "search", "--output", str(output)]
     result = full4.main(command)
-    assert calls == [0, 1, 2, 3]
-    assert result["status"] == "search_completed" and len(result["completed_searches"]) == 4
-    assert result["new_training_epochs_allocated"] == 240 and result["recovery_epochs_executed"] == 0
+    assert calls == list(range(count))
+    assert result["status"] == "search_completed" and len(result["completed_searches"]) == count
+    assert result["new_training_epochs_allocated"] == 60 * count and result["recovery_epochs_executed"] == 0
     assert result["remaining_training_epochs_per_model"] == 90 and result["test_evaluated"] is False
     rows = queue.read_json(output / "search_summary.json")["searches"]
-    assert [row["remaining_internal_channels"] for row in rows] == [7552, 7424, 7296, 7168]
+    assert [row["remaining_internal_channels"] for row in rows] == [7552 - i * 128 for i in range(count)]
     assert all(row["original_internal_channels"] == 7552 for row in rows)
     assert "| Channels retained | Search validation |" in capsys.readouterr().out
-    assert len((output / "search_summary.csv").read_text().splitlines()) == 5
+    assert len((output / "search_summary.csv").read_text().splitlines()) == count + 1
     assert all(not cell["output"].exists() for cell in cells)
     assert not (output / "test_evaluation").exists()
     assert not (output / "followup.lock").exists()
     again = full4.main(command)
-    assert calls == [0, 1, 2, 3] and again["status"] == "search_completed"
+    assert calls == list(range(count)) and again["status"] == "search_completed"
 
 
 @pytest.mark.parametrize("config,thresholds", [
@@ -269,3 +275,12 @@ def test_test_only_never_restores_reference(monkeypatch):
     monkeypatch.setattr(full4, "prepare_reference", lambda *a: pytest.fail("test-only required reference"))
     monkeypatch.setattr(queue, "execute", lambda study, args: {"stage": args.stage, "models": len(study["searches"])})
     assert full4.main(["--stage", "test"]) == {"stage": "test", "models": 4}
+
+
+def test_large_search_driver_defaults_to_three_searches_without_recovery_or_test(tmp_path):
+    plan = large3.main(["--dry-run", "--output", str(tmp_path / "absent")])
+    assert plan["stage"] == "search" and plan["models"] == plan["new_searches"] == 3
+    assert plan["new_training_epochs"] == 180
+    assert plan["recovery_branches_per_model"] == [] and plan["test_after_each_model"] is False
+    assert plan["wait_for_original_search_process"] is False
+    assert not (tmp_path / "absent").exists()
