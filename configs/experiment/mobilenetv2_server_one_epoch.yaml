@@ -1,0 +1,41 @@
+# @package _global_
+# CUDA-only smoke run. Use scripts/run_mobilenet_one_epoch.py so auto step
+# is derived from the original30epoch horizon before executing exactly1epoch.
+defaults:
+  - /experiment/mobilenetv2_single_pass_weight_handoff_aggressive
+  - _self_
+
+device: cuda:0
+
+# Match the latest published CPU8 server search profile during its first epoch.
+model:
+  lambda_coef: 1.0
+
+dataloaders:
+  batch_size: 128
+  num_workers: 0
+
+training_arguments:
+  num_epochs: 1
+  evaluate_test: false
+  adaptive_lambda:
+    warmup_epochs: 10
+    soft_drop: 0.99
+    hard_drop: 1.0
+    auto_log_step_epoch_fraction: 0.36666666666666664
+    log_step_init: auto
+    allow_baseline_generation: false
+
+cyclic_channel_pruning:
+  enabled: false
+
+mlflow:
+  enabled: false
+  run_name: mobilenet_server_one_epoch
+
+run_history:
+  run_name: mobilenet_server_one_epoch
+  use_hydra_output_dir: false
+
+one_epoch_smoke:
+  controller_horizon_epochs: 30
