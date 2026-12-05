@@ -20,6 +20,7 @@ import stochastic_pruning_test
 STRONGER_CONFIG = ROOT / "configs/experiment/pruning_v3/stochastic_st_stronger2.yaml"
 INDEPENDENT_CONFIG = ROOT / "configs/experiment/pruning_v3/stochastic_st_independent4.yaml"
 QUALITY17M_CONFIG = ROOT / "configs/experiment/pruning_v3/stochastic_st_quality17m3.yaml"
+QUALITY_LARGE2_CONFIG = ROOT / "configs/experiment/pruning_v3/stochastic_st_quality_large2.yaml"
 
 
 def test_quality17m_three_complete_models_change_only_reference_thresholds(tmp_path):
@@ -128,17 +129,21 @@ def test_search_stage_never_recovers_or_tests_and_reuses_finished_sources(tmp_pa
     assert calls == [0, 1, 2, 3] and again["status"] == "search_completed"
 
 
-def test_stronger_pair_is_two_fresh_complete_models_with_only_threshold_changes(tmp_path):
-    result = full4.main(["--config", str(STRONGER_CONFIG), "--dry-run",
+@pytest.mark.parametrize("config,thresholds", [
+    (STRONGER_CONFIG, [(.00125, .0025), (.0025, .005)]),
+    (QUALITY_LARGE2_CONFIG, [(.000125, .004), (.00025, .003)]),
+])
+def test_stronger_pair_is_two_fresh_complete_models_with_only_threshold_changes(tmp_path, config, thresholds):
+    result = full4.main(["--config", str(config), "--dry-run",
                          "--output", str(tmp_path / "absent"),
                          "--reference-archive", str(tmp_path / "missing.tar.gz")])
     assert (result["models"], result["existing_search_recoveries"], result["new_searches"]) == (2, 0, 2)
     assert result["new_training_epochs"] == 300 and result["bounded_epoch_checkpoints"] is True
     assert result["wait_for_original_search_process"] is False and result["test_after_each_model"] is True
     assert [(r["new_search_epochs"], r["recovery_epochs"]) for r in result["models_in_order"]] == [(60, 90)] * 2
-    assert [(r["soft_drop"], r["hard_drop"]) for r in result["models_in_order"]] == [(.00125, .0025), (.0025, .005)]
+    assert [(r["soft_drop"], r["hard_drop"]) for r in result["models_in_order"]] == thresholds
     previous = queue.load_study(full4.DEFAULT_CONFIG)
-    study = queue.load_study(STRONGER_CONFIG)
+    study = queue.load_study(config)
     assert study["reference_sha256"] == previous["reference_sha256"]
     assert study["initializer_model_state_hash"] == previous["initializer_model_state_hash"]
     assert study["split_indices_hash"] == previous["split_indices_hash"]
@@ -228,7 +233,8 @@ def test_missing_reference_blocks_before_queue_or_training(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("config_path, count", [(full4.DEFAULT_CONFIG, 4), (STRONGER_CONFIG, 2), (QUALITY17M_CONFIG, 3),
     (queue.ROOT / "configs/experiment/pruning_v3/stochastic_st_fixed4.yaml", 4),
-    (queue.ROOT / "configs/experiment/pruning_v3/stochastic_st_fixed_stronger4.yaml", 4)])
+    (queue.ROOT / "configs/experiment/pruning_v3/stochastic_st_fixed_stronger4.yaml", 4),
+    (QUALITY_LARGE2_CONFIG, 2)])
 def test_each_model_finishes_recovery_and_test_before_next_search(tmp_path, monkeypatch, config_path, count):
     import net_complexity.training.one_shot_pruning as runtime
     from test_stochastic_st_followup import fake_cells
