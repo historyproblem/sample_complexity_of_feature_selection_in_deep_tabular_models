@@ -139,6 +139,34 @@ def test_real_search_then_recovery_never_retrains_search(tmp_path, monkeypatch):
     assert pins == {p.relative_to(search).as_posix(): launcher.digest(p) for p in search.rglob("*") if p.is_file()}
 
 
+@pytest.mark.parametrize("training_seed", [42, 43])
+def test_inherited_recovery_seed_does_not_change_source_or_validation_split(tmp_path, monkeypatch, training_seed):
+    import net_complexity.training.one_shot_pruning as runner
+    cfg = fixture(tmp_path / "inputs")
+    cfg.one_shot.branches = ["inherited"]
+    cfg.model.backbone.resnet_block.train_gate_mode = "gumbel_hard"
+    cfg.model.backbone.resnet_block.beta = cfg.model.backbone.resnet_block.temperature = 1.
+    source = tmp_path / "source"
+    state = runner.run_one_shot_pruning(cfg, source, search_only=True)
+    before = launcher.digest(source / "selected_checkpoint.pt")
+    original = runner.run_training
+    calls = []
+    def recovery_only(stage_cfg, **kwargs):
+        assert stage_cfg.training_arguments.accuracy_guided_stage.kind == "physical_final"
+        assert stage_cfg.seed == stage_cfg.dataloaders.loader_seed == training_seed
+        assert stage_cfg.dataloaders.seed == 42
+        calls.append(stage_cfg.run_history.run_name)
+        return original(stage_cfg, **kwargs)
+    monkeypatch.setattr(runner, "run_training", recovery_only)
+    result = runner.run_one_shot_pruning(cfg, tmp_path / "recovery", reuse_search_from=source,
+                                       recovery_training_seed=training_seed)
+    assert calls == ["inherited"]
+    assert result["branches"]["inherited"]["training_seed"] == training_seed
+    assert result["provenance"]["split_indices_hash"] == state["provenance"]["split_indices_hash"]
+    assert result["compute_ledger"]["actual_training_epochs_executed"] == 2
+    assert launcher.digest(source / "selected_checkpoint.pt") == before
+
+
 def test_all_stage_dry_runs_are_training_free(tmp_path):
     for subset, searches, recoveries in [("pilot", 6, 12), ("full", 10, 20)]:
         for stage, epochs in [("search", searches * 60), ("inspect", 0), ("recover", recoveries * 90)]:

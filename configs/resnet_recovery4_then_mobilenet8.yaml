@@ -1,0 +1,29 @@
+protocol: resnet_recovery4_then_mobilenet8_v1
+cpu_threads: 8
+output: outputs/runs/resnet_recovery4_then_mobilenet8_20261206
+resnet:
+  study: configs/experiment/pruning_v3/stochastic_st_large_search3.yaml
+  source_run: outputs/runs/pruning_stochastic_large_search3_20261205
+  recovery_seeds:
+  - 42
+  - 43
+  sources:
+  - id: hard032pp
+    parameters: 21923823
+    channels: 7287
+    validation_accuracy: 0.9162
+    fallback: false
+  - id: hard036pp
+    parameters: 18302294
+    channels: 6602
+    validation_accuracy: 0.909
+    fallback: true
+mobilenet:
+  runtime_commit: d927e4355f7eda6e90afb2f8ff54cd26424e1db7
+  manifest: configs/mobilenet_after_resnet8_20261206.json
+  data: data/imagenet/tiny-imagenet-200
+  reference_candidates:
+  - outputs/baselines/mobilenet_validation_reference
+  reference_archives:
+  - outputs/baselines/mobilenet_baseline_partial.tar.gz
+  - mobilenet_baseline_partial.tar.gz

@@ -318,7 +318,7 @@ def _paused_search(config, source_root, provenance, search_epochs):
 def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search_from=None,
                          stop_after_search_epoch=None, search_diagnostics=False,
                          resume_search_from=None, keep_epoch_checkpoints=True,
-                         frozen_deployment_callback=None, bounded_checkpoints=False):
+                         frozen_deployment_callback=None, bounded_checkpoints=False, recovery_training_seed=None):
     """Execute one shared search/export and, unless requested otherwise, compact branches."""
     if search_only and reuse_search_from is not None:
         raise ValueError("search_only and reuse_search_from are mutually exclusive")
@@ -341,6 +341,12 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
     cfg = to_v3_config(config)
     protocol = str(config.one_shot.protocol)
     branch_plan = resolved_branch_plan(config)
+    if recovery_training_seed is not None:
+        if (type(recovery_training_seed) is not int or recovery_training_seed < 0
+                or reuse_search_from is None or protocol != ABLATION_PROTOCOL
+                or list(config.one_shot.branches) != ["inherited"]):
+            raise ValueError("Recovery seed override requires an inherited-only completed-source ablation")
+        branch_plan[0]["training_seed"] = recovery_training_seed
     search_epochs, final_epochs = int(config.one_shot.search_epochs), int(config.one_shot.final_epochs)
     if stop_after_search_epoch is not None and (
             not search_only or type(stop_after_search_epoch) is not int
@@ -381,6 +387,9 @@ def run_one_shot_pruning(config, output_root, *, search_only=False, reuse_search
         "resolved_config_sha256": hashlib.sha256(OmegaConf.to_yaml(config, resolve=True).encode()).hexdigest(),
         "torch_version": str(torch.__version__), "device": device,
         "source_weights": "shared_zero_epoch_initializer_only", "dense_reference_weights_loaded": False}
+    if recovery_training_seed is not None:
+        provenance["recovery_training_seed"] = recovery_training_seed
+        provenance["effective_branch_plan"] = deepcopy(branch_plan)
     if reuse_search_from is not None:
         provenance["reused_search_from"] = str(Path(reuse_search_from).expanduser().resolve())
     search_ledger = dict(global_training_epoch=0, search_epochs_consumed=0,

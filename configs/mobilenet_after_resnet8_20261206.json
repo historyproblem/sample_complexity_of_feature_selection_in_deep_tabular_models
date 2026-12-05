@@ -1,0 +1,138 @@
+{
+  "version": 2,
+  "experiment": "mobilenetv2_single_pass_weight_handoff_aggressive",
+  "output": "outputs/runs/mobilenet_after_resnet8_20261206",
+  "data": "data/imagenet/tiny-imagenet-200",
+  "reference_archive": "outputs/baselines/mobilenet_baseline_partial.tar.gz",
+  "common": {
+    "seed": 42,
+    "gate_threshold": 0.5,
+    "mask_threshold": 0.5,
+    "bn_batches": 200,
+    "lambda_max": 80.0
+  },
+  "searches": [
+    {
+      "id": "s01_l003_gap6_10_w5",
+      "lambda_init": 0.03,
+      "search_epochs": 30,
+      "recovery_epochs": 15,
+      "warmup_epochs": 5,
+      "soft_drop": 0.06,
+      "hard_drop": 0.1,
+      "auto_log_step_epoch_fraction": 0.5
+    },
+    {
+      "id": "s02_l01_gap6_10_w5",
+      "lambda_init": 0.1,
+      "search_epochs": 30,
+      "recovery_epochs": 15,
+      "warmup_epochs": 5,
+      "soft_drop": 0.06,
+      "hard_drop": 0.1,
+      "auto_log_step_epoch_fraction": 0.5
+    },
+    {
+      "id": "s03_l01_gap10_15_w5",
+      "lambda_init": 0.1,
+      "search_epochs": 30,
+      "recovery_epochs": 15,
+      "warmup_epochs": 5,
+      "soft_drop": 0.1,
+      "hard_drop": 0.15,
+      "auto_log_step_epoch_fraction": 0.5
+    },
+    {
+      "id": "s04_l01_gap6_10_w10",
+      "lambda_init": 0.1,
+      "search_epochs": 30,
+      "recovery_epochs": 15,
+      "warmup_epochs": 10,
+      "soft_drop": 0.06,
+      "hard_drop": 0.1,
+      "auto_log_step_epoch_fraction": 0.6666666666666666
+    },
+    {
+      "id": "s05_l01_gap10_15_w10",
+      "lambda_init": 0.1,
+      "search_epochs": 30,
+      "recovery_epochs": 15,
+      "warmup_epochs": 10,
+      "soft_drop": 0.1,
+      "hard_drop": 0.15,
+      "auto_log_step_epoch_fraction": 0.6666666666666666
+    },
+    {
+      "id": "s06_l01_gap6_10_w15",
+      "lambda_init": 0.1,
+      "search_epochs": 30,
+      "recovery_epochs": 15,
+      "warmup_epochs": 15,
+      "soft_drop": 0.06,
+      "hard_drop": 0.1,
+      "auto_log_step_epoch_fraction": 0.8333333333333334
+    },
+    {
+      "id": "s07_l01_gap10_15_w15",
+      "lambda_init": 0.1,
+      "search_epochs": 30,
+      "recovery_epochs": 15,
+      "warmup_epochs": 15,
+      "soft_drop": 0.1,
+      "hard_drop": 0.15,
+      "auto_log_step_epoch_fraction": 0.8333333333333334
+    },
+    {
+      "id": "s08_l1_gap99_100_w0_cap",
+      "lambda_init": 1.0,
+      "search_epochs": 30,
+      "recovery_epochs": 15,
+      "warmup_epochs": 0,
+      "soft_drop": 0.99,
+      "hard_drop": 1.0,
+      "auto_log_step_epoch_fraction": 0.03333333333333333
+    }
+  ],
+  "runs": [
+    {
+      "id": "run01_l003_gap6_10_w5",
+      "search": "s01_l003_gap6_10_w5",
+      "bn": true
+    },
+    {
+      "id": "run02_l01_gap6_10_w5",
+      "search": "s02_l01_gap6_10_w5",
+      "bn": true
+    },
+    {
+      "id": "run03_l01_gap10_15_w5",
+      "search": "s03_l01_gap10_15_w5",
+      "bn": true
+    },
+    {
+      "id": "run04_l01_gap6_10_w10",
+      "search": "s04_l01_gap6_10_w10",
+      "bn": true
+    },
+    {
+      "id": "run05_l01_gap10_15_w10",
+      "search": "s05_l01_gap10_15_w10",
+      "bn": true
+    },
+    {
+      "id": "run06_l01_gap6_10_w15",
+      "search": "s06_l01_gap6_10_w15",
+      "bn": true
+    },
+    {
+      "id": "run07_l01_gap10_15_w15",
+      "search": "s07_l01_gap10_15_w15",
+      "bn": true
+    },
+    {
+      "id": "run08_l1_gap99_100_w0_cap",
+      "search": "s08_l1_gap99_100_w0_cap",
+      "bn": true
+    }
+  ]
+}
