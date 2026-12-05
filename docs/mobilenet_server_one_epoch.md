@@ -20,25 +20,45 @@ derive a schedule from one epoch and reject warmup10.
 
 ## Server command
 
-Run from the existing repository root. This checks out a separate feature branch;
-develop is not changed. Requirements install through pip before the launcher.
-Inspect checks CUDA, actual dataset paths and the accepted reference hash without
-training. Actual execution is performed only by the user's server command.
+Run from the existing repository root using the existing virtual environment.
+There is no pip installation, dependency/version validation or separate inspect
+step in this command. Runtime CUDA/data/reference checks remain. Actual execution
+is performed only by the user's server command.
 
 ```sh
 if git fetch origin &&
    git switch feature/mobilenet-server-one-epoch &&
-   git pull --ff-only &&
-   (test -x .venv/bin/python || python3 -m venv .venv) &&
-   .venv/bin/python -m pip install --no-cache-dir -r requirements.txt &&
-   env OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 \
-     .venv/bin/python scripts/run_mobilenet_one_epoch.py --inspect; then
+   git pull --ff-only; then
   nohup env OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 \
     .venv/bin/python -u scripts/run_mobilenet_one_epoch.py \
     > mobilenet_one_epoch_cuda.log 2>&1 < /dev/null &
   tail -f mobilenet_one_epoch_cuda.log
 fi
 ```
+
+## Compare 16 and 64 CPU threads
+
+Same model, data, batch128 and workers0. Each variant executes one full train epoch
+and validation; 16 runs first, then 64, each in a separate Python process. The shell
+runner sets OMP/MKL/OpenBLAS and the explicit PyTorch intra-op thread count to 16 or 64.
+It performs no installs, dependency/version checks or standalone inspect stage.
+If the first fit fails, the queue stops instead of starting the second.
+
+```sh
+if git fetch origin &&
+   git switch feature/mobilenet-server-one-epoch &&
+   git pull --ff-only; then
+  nohup bash scripts/run_mobilenet_one_epoch_threads.sh \
+    > mobilenet_one_epoch_threads.log 2>&1 < /dev/null &
+  tail -f mobilenet_one_epoch_threads.log
+fi
+```
+
+Per-variant logs: `outputs/logs/mobilenet_one_epoch_cuda_cpu16_*.log` and
+`outputs/logs/mobilenet_one_epoch_cuda_cpu64_*.log`. Results/checkpoints are in
+matching `outputs/runs/` directories. Source model configs are identical; only CPU
+thread resources and output paths differ. Additional `--data PATH --reference PATH`
+arguments to the shell runner are passed to both fits.
 
 Default data: `data/imagenet/tiny-imagenet-200`.
 Default accepted reference: `outputs/baselines/mobilenet_validation_reference`.

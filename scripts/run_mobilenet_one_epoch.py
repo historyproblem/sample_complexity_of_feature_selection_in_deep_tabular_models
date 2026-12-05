@@ -72,12 +72,14 @@ def main(argv=None):
     if args.cpu_threads < 1:
         parser.error("--cpu-threads must be positive")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    output = (args.output or ROOT / "outputs/runs" / f"mobilenet_one_epoch_cuda_{stamp}_{os.getpid()}").resolve()
+    output = (args.output or ROOT / "outputs/runs" /
+              f"mobilenet_one_epoch_cuda_cpu{args.cpu_threads}_{stamp}_{os.getpid()}").resolve()
     data, reference = args.data.expanduser().resolve(), args.reference.expanduser().resolve()
     config = configured(data, reference, output)
     runtime, step = runtime_config(config)
     plan = {"device": str(config.device), "training_epochs": 1, "recovery_epochs": 0,
             "official_test": False, "batch_size": int(config.dataloaders.batch_size),
+            "cpu_threads": args.cpu_threads, "dataloader_workers": int(config.dataloaders.num_workers),
             "train_gate_mode": str(config.model.backbone.block.train_gate_mode),
             "eval_gate_mode": str(config.model.backbone.block.eval_gate_mode),
             "controller_horizon_epochs": int(config.one_epoch_smoke.controller_horizon_epochs),

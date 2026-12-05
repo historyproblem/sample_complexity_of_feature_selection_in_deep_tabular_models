@@ -1,7 +1,9 @@
 """Recipe and CUDA-only execution guards; no real models/data/training."""
 import json
 import math
+import os
 from pathlib import Path
+import subprocess
 import sys
 
 from omegaconf import OmegaConf
@@ -73,3 +75,34 @@ def test_launcher_calls_single_training_phase_with_test_disabled(tmp_path, monke
     result = smoke.main(["--output", str(output)])
     assert len(calls) == 1 and result["status"] == "completed"
     assert json.loads((output / "result.json").read_text())["result"]["num_epochs_executed"] == 1
+
+
+@pytest.mark.parametrize("threads", [16, 64])
+def test_thread_variants_keep_one_epoch_and_workers_zero(tmp_path, threads):
+    plan = smoke.main(["--cpu-threads", str(threads), "--dry-run"])
+    assert plan["cpu_threads"] == threads and plan["dataloader_workers"] == 0
+    assert f"cpu{threads}_" in plan["output"]
+    assert plan["training_epochs"] == 1 and not plan["official_test"]
+
+
+@pytest.mark.parametrize("first_exit", [0, 7])
+def test_thread_queue_is_sequential_with_separate_outputs_and_no_install(tmp_path, first_exit):
+    python = tmp_path / ".venv/bin/python"
+    python.parent.mkdir(parents=True)
+    # A shell stub records invocations; no model, GPU, imports or training.
+    python.write_text('#!/bin/sh\n'
+        'printf "%s|%s|%s|%s\\n" "$OMP_NUM_THREADS" "$MKL_NUM_THREADS" '
+        '"$OPENBLAS_NUM_THREADS" "$*" >> "$RECORD"\n'
+        f'if [ "$OMP_NUM_THREADS" = 16 ]; then exit {first_exit}; fi\n')
+    python.chmod(0o755)
+    record = tmp_path / "calls.txt"
+    result = subprocess.run(["bash", str(ROOT / "scripts/run_mobilenet_one_epoch_threads.sh")],
+        cwd=tmp_path, env={**os.environ, "RECORD": str(record)}, capture_output=True, text=True)
+    calls = record.read_text().splitlines()
+    expected = [16, 64] if first_exit == 0 else [16]
+    assert len(calls) == len(expected) and result.returncode == first_exit
+    for line, count in zip(calls, expected):
+        assert line.startswith(f"{count}|{count}|{count}|")
+        assert f"--cpu-threads {count}" in line and f"cuda_cpu{count}_" in line
+        assert "-m pip" not in line and "--inspect" not in line
+    assert len(list((tmp_path / "outputs/logs").glob("*.log"))) == len(expected)
