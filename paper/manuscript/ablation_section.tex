@@ -54,11 +54,11 @@ therefore does not isolate the effect of feedback alone.
 \end{figure}
 
 \paragraph*{Entropy regularization.}
-Positive entropy regularization shifts opening scores toward less
-polarized values. Under the same selection threshold, this changes which
-channels are removed; the examined runs retain fewer output channels
-than the zero-entropy control. These distributions show an effect on
-selection, but do not establish an accuracy benefit.
+With all other settings held fixed, changing $\beta$ is accompanied by
+a redistribution of opening scores
+(Figure~\ref{fig:beta-channel-ablation}) and retained channels.
+In the examined runs, positive $\beta$ values yield a smaller fraction
+of retained output channels than $\beta=0$.
 
 \begin{figure}[t]
 \centering
