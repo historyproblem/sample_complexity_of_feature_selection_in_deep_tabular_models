@@ -112,6 +112,7 @@ def validate_config(config):
     protocol = one.get("protocol")
     if protocol == ABLATION_PROTOCOL:
         fixed = "fixed_search_lambda" in one
+        weak_initial = "lambda_initialization_ablation" in one
         timing = "lambda_timing_ablation" in one
         if timing:
             _require(one["lambda_timing_ablation"] == TIMING_ABLATION, "unknown lambda timing ablation")
@@ -123,6 +124,8 @@ def validate_config(config):
         }
         if timing:
             _keys.add("lambda_timing_ablation")
+        if weak_initial:
+            _keys.add("lambda_initialization_ablation")
         if fixed:
             _keys.add("fixed_search_lambda")
         _require(set(one) == _keys, "size-ablation fields differ")
@@ -144,6 +147,14 @@ def validate_config(config):
                      and plain["model"]["lambda_coef"] == one["fixed_search_lambda"]
                      and plain["training_arguments"]["adaptive_lambda"]["alpha_init"] == one["fixed_search_lambda"],
                      "fixed search lambda must match the approved coefficient")
+        if weak_initial:
+            _require(not fixed and not timing and inherited_stochastic
+                     and one["lambda_initialization_ablation"] == "weaker_lambda_v1",
+                     "weaker lambda initialization requires inherited stochastic ST only")
+            _require(plain["model"]["gumbel_init_mode"] == "paper_resnet50",
+                     "weaker lambda probes preserve the original gate initialization")
+            _require(plain["model"]["lambda_coef"] == plain["training_arguments"]["adaptive_lambda"]["alpha_init"]
+                     and plain["model"]["lambda_coef"] in (.0003, .0001), "Expected approved smaller lambda initializations")
         paired_stochastic = (internal and block.get("train_gate_mode") == "gumbel_hard"
                              and one["branches"] == ["inherited", "scratch"])
         random_stochastic = (internal and block.get("train_gate_mode") == "gumbel_hard"
@@ -174,7 +185,8 @@ def validate_config(config):
                  and plain["optimizer"]["weight_decay"] == 0.0005
                  and plain["scheduler"]["eta_min"] == 0, "size-ablation optimizer recipe changed")
         adaptive = plain["training_arguments"]["adaptive_lambda"]
-        allowed_initial = FIXED_SEARCH_LAMBDAS if fixed else ((0.001, 0.01) if timing else (0.001,))
+        allowed_initial = ((.0003, .0001) if weak_initial else
+                           FIXED_SEARCH_LAMBDAS if fixed else ((0.001, 0.01) if timing else (0.001,)))
         _require(adaptive["alpha_init"] in allowed_initial and adaptive["alpha_min"] == 1e-8
                  and adaptive["alpha_max"] == 80,
                  "size-ablation lambda initialization and bounds differ from the authorized study")

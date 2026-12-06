@@ -1,0 +1,13 @@
+# @package _global_
+# Only initial adaptive lambda changes; gate initialization remains paper_resnet50.
+defaults:
+  - /experiment/pruning_v3/stochastic_st_inherited
+  - _self_
+
+model:
+  lambda_coef: 0.0003
+training_arguments:
+  adaptive_lambda:
+    alpha_init: 0.0003
+one_shot:
+  lambda_initialization_ablation: weaker_lambda_v1
