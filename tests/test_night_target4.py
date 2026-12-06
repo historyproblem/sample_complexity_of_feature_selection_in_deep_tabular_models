@@ -1,6 +1,7 @@
 """Night queue acceptance/count/budget semantics; no real data or model training."""
 from pathlib import Path
 import sys
+import random
 
 import pytest
 import torch
@@ -39,7 +40,7 @@ def fake_runtime(parameters,events):
             events.append(("recovery",identifier));path.mkdir(parents=True)
             kwargs["frozen_deployment_callback"](None,None,None)
     def review(path,cfg,m,row,**kwargs):
-        index=int(row["id"].split("_")[-1])-1
+        index=next(i for i, candidate in enumerate(m["candidates"]) if candidate["id"]==row["id"])
         return {"physical_parameters":parameters[index],"validation_accuracy":.91,
                 "selected_epoch":32,"fallback_used":False}
     def check(*a):return {"validation":{"accuracy":.94}}
@@ -55,8 +56,8 @@ def test_skips_bad_sizes_stops_at_four_and_never_uses_test_quality(tmp_path):
     assert result["searches_completed"]==6 and sum(e[0]=="recovery" for e in events)==4
     assert sum(e[0]=="test" for e in events)==4
     assert result["candidates"][0]["status"]==result["candidates"][2]["status"]=="skipped_parameter_window"
-    assert (tmp_path/"out/candidate_01/internal/search/selected_checkpoint.pt").is_file()
-    assert not (tmp_path/"out/candidate_07").exists()
+    assert (tmp_path/"out"/m["candidates"][0]["id"]/"internal/search/selected_checkpoint.pt").is_file()
+    assert not (tmp_path/"out"/m["candidates"][6]["id"]).exists()
     assert result["candidates"][1]["test_accuracy"]==.1  # Poor test is NOT a rejection criterion.
     events.clear()
     again=night.execute(m,tmp_path/"out",tmp_path/"reference",trainer=train,reviewer=review,
@@ -74,19 +75,22 @@ def test_exhausts_twelve_without_recovery_when_all_sizes_miss(tmp_path):
     assert result["training_epochs_attributed"]==720
 
 
-def test_p95_changes_only_gate_bias_preserving_jitter_weights_and_rng():
+@pytest.mark.parametrize("mode,probability", [("paper_resnet50_p95",.95),
+                                                   ("paper_resnet50_p88",.88),
+                                                   ("paper_resnet50_p73",.73)])
+def test_initialization_changes_only_gate_bias_preserving_jitter_weights_and_rng(mode,probability):
     def model(mode):
         torch.manual_seed(42)
         backbone=nn.Sequential(nn.Linear(4,4),GumbelLayer(1024),nn.BatchNorm1d(4))
         return ClassificationFeatureSelectionWrapper(backbone,lambda_coef=.001,gumbel_init_mode=mode)
     original=model("paper_resnet50");rng=torch.get_rng_state().clone()
-    weaker=model("paper_resnet50_p95")
+    weaker=model(mode)
     assert torch.equal(rng,torch.get_rng_state())
     for key,value in original.state_dict().items():
         if not key.endswith("logits"):assert torch.equal(value,weaker.state_dict()[key]),key
     old=original.backbone[1].logits.detach();new=weaker.backbone[1].logits.detach()
     assert torch.equal(old[:,0],new[:,0])
-    assert new.softmax(-1)[:,1].mean().item()==pytest.approx(.95,abs=.001)
+    assert new.softmax(-1)[:,1].mean().item()==pytest.approx(probability,abs=.001)
     assert torch.all(new.softmax(-1)[:,1]>.5)
     dense={k:v for k,v in original.state_dict().items() if not k.startswith("backbone.1.")}
     weaker.load_state_dict(dense,strict=False)
@@ -108,4 +112,20 @@ def test_failed_test_stops_before_any_additional_training(tmp_path):
     with pytest.raises(ValueError,match="test incomplete"):
         night.execute(m,tmp_path/"out",tmp_path/"reference",trainer=train,reviewer=review,
                       tester_class=Incomplete,check_recovery=check)
-    assert events==[("search","candidate_01"),("recovery","candidate_01"),("test","candidate_01")]
+    first=m["candidates"][0]["id"]
+    assert events==[("search",first),("recovery",first),("test",first)]
+
+
+def test_saved_order_is_one_independent_shuffle_not_training_seed():
+    m=night.load_manifest()
+    canonical=sorted(m["candidates"],key=lambda row:row["id"])
+    expected=list(canonical)
+    random.Random(m["candidate_order_seed"]).shuffle(expected)
+    assert m["candidates"]==expected and m["candidates"]!=canonical
+    assert m["seed"]==42
+    assert "_wide_" in m["output"]
+    for row in m["candidates"]:
+        cfg=night.configured(m,row,Path("/unused_reference"))
+        assert cfg.model.gumbel_init_mode==row["gate_init"]
+        assert cfg.model.backbone.resnet_block.temperature==1
+        assert cfg.model.backbone.resnet_block.beta==1

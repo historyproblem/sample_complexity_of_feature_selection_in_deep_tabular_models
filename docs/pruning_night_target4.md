@@ -22,34 +22,44 @@ artifacts are retained and refused.
 ## Candidate order
 
 Soft tolerance0.00025(0.025percentage points), warmup10 and auto-step rule fixed.
+The grid is2lambda_init(.001,.01) x3initial gate probabilities(0.9801597,.88,.73)
+x2hard thresholds(.0032,.0036). This replaces the earlier3x2x2grid: lambda_init
+.003 and P95 are absent from this queue. Old initialization modes remain supported.
 P(open) is nominal before the unchanged Gaussian logit perturbation std0.02.
 
-| # | Initial lambda | Initial P(open) | hard_drop |
-| --- | ---: | ---: | ---: |
-| 1 | 0.003 | 98.016% | 0.0032 |
-| 2 | 0.003 | 95% | 0.0032 |
-| 3 | 0.01 | 98.016% | 0.0032 |
-| 4 | 0.01 | 95% | 0.0032 |
-| 5 | 0.001 | 95% | 0.0032 |
-| 6 | 0.003 | 98.016% | 0.0036 |
-| 7 | 0.003 | 95% | 0.0036 |
-| 8 | 0.01 | 98.016% | 0.0036 |
-| 9 | 0.01 | 95% | 0.0036 |
-| 10 | 0.001 | 95% | 0.0036 |
-| 11 | 0.001 | 98.016% | 0.0032 |
-| 12 | 0.001 | 98.016% | 0.0036 |
+Rows were shuffled ONCE with a separate order seed20261207. The manifest stores
+this order; resume never reshuffles it, and training seed remains42.
 
-Last2rows repeat the previously measured21.924M/18.302M settings as fallbacks;
-earlier rows prioritize new initialization combinations. Sizes are not predicted
-linearly or guaranteed. User reports recentlambda_init0.0003 left roughly12M;
-without its new log the exact count/trajectory is not independently verified.
+| Order | Candidate | Initial lambda | Initial P(open) | hard_drop |
+| --- | --- | ---: | ---: | ---: |
+| 1 | candidate_08 | 0.01 | 98.016% | 0.0036 |
+| 2 | candidate_11 | 0.01 | 73% | 0.0032 |
+| 3 | candidate_04 | 0.001 | 88% | 0.0036 |
+| 4 | candidate_05 | 0.001 | 73% | 0.0032 |
+| 5 | candidate_01 | 0.001 | 98.016% | 0.0032 |
+| 6 | candidate_07 | 0.01 | 98.016% | 0.0032 |
+| 7 | candidate_09 | 0.01 | 88% | 0.0032 |
+| 8 | candidate_06 | 0.001 | 73% | 0.0036 |
+| 9 | candidate_10 | 0.01 | 88% | 0.0036 |
+| 10 | candidate_12 | 0.01 | 73% | 0.0036 |
+| 11 | candidate_02 | 0.001 | 98.016% | 0.0036 |
+| 12 | candidate_03 | 0.001 | 88% | 0.0032 |
 
-Smaller lambda_init increases the automatic multiplicative step:0.0003 gives
-factor2.83 versus2.51 at0.001. Here0.003/0.01 give milder2.25/2.00 factors. Higher
-initial penalty and smaller step have competing effects; this is a controlled
-probe, not a monotonic-size claim. P95 changes only gate logit bias, preserving
-off-logit0.1/std0.02/RNG draw count and the nongate initializer. P98 stays unchanged.
-The actual shared initializer contains no gate tensors and does not overwrite P95.
+The probability changes are approximately0.10 then0.15; they are not hard quotas
+of removed channels. All nominal initial probabilities exceed the deterministic
+threshold0.5. Gumbel-hard/ST training samples masks at temperatureT=1 and noise
+scale beta=1; T=1 does NOT disable stochasticity. Evaluation remains deterministic.
+
+The P88/P73 modes change only the on-logit bias to0.1+log(p/(1-p)), preserving
+off-logit0.1/std0.02/RNG draw count and the nongate initializer. The actual shared
+initializer contains no gate tensors and does not overwrite these gate biases.
+P98 stays unchanged. Sizes and quality are not guaranteed: less saturated gates
+can move more readily, but stronger masking also changes the training trajectory.
+
+The auto growth factor is2.51 atlambda_init.001 and2.00 at.01. Higher initial
+penalty and smaller automatic step have competing effects. This is exploratory,
+not a monotonic-size claim. The user reports recentlambda_init.0003 left roughly
+12M; its precise count/trajectory has not been independently verified from a log.
 
 Unchanged: internal Gumbel-hard/ST/noise1/T1/deterministic eval0.5; sharedzeroepoch
 backbone/reference/seed42; bounds1e-8..80; floor0.08; LS0/entropy0; AdamW/LR0.001/
@@ -63,7 +73,8 @@ would confound accessible pruning capacity, so this queue preserves internal gat
 
 ## Server command
 
-Existing `.venv`, no dependency installation. New isolated worktree leaves other
+Use a fresh output directory for this revised grid; do not reuse the original
+night_target4 output. Existing `.venv`, no dependency installation. New isolated worktree leaves other
 running queues' source untouched. Main root supplies existing data/immutable inputs.
 
 ```sh
@@ -80,7 +91,7 @@ if git fetch origin &&
 fi
 ```
 
-Output `outputs/runs/pruning_stochastic_night_target4_20261207`.
+Output `outputs/runs/pruning_stochastic_night_target4_wide_20261207`.
 Progress/skip reasons: `night_state.json`; all candidate rows: `night_comparison.csv`.
 Selected weights retained even on skips: `<candidate>/internal/search/selected_checkpoint.pt`.
 Accepted model: `<candidate>/internal/recovery/inherited/deployment.pt`.

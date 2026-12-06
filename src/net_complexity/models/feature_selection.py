@@ -138,10 +138,10 @@ class ClassificationFeatureSelectionWrapper(nn.Module):
         mode = str(self.gumbel_init_mode).lower()
         if mode == "auto":
             return "fully_open" if self._should_bypass_gumbel() else "paper"
-        if mode in {"paper", "paper_resnet50", "paper_resnet50_p95", "fully_open"}:
+        if mode in {"paper", "paper_resnet50", "paper_resnet50_p95", "paper_resnet50_p88", "paper_resnet50_p73", "fully_open"}:
             return mode
         raise ValueError(
-            "gumbel_init_mode must be one of: 'auto', 'paper', 'paper_resnet50', 'paper_resnet50_p95', 'fully_open'."
+            "gumbel_init_mode must be one of: 'auto', 'paper', 'paper_resnet50', 'paper_resnet50_p95', 'paper_resnet50_p88', 'paper_resnet50_p73', 'fully_open'."
         )
 
     def _initialize_gumbel_layers(self) -> None:
@@ -388,9 +388,11 @@ class GumbelLayer(nn.Module):
             off_logit = self.PAPER_RESNET50_INIT_OFF_LOGIT
             on_logit = self.PAPER_RESNET50_INIT_ON_LOGIT
             noise_scale = self.PAPER_RESNET50_INIT_NOISE_SCALE
-        elif mode == "paper_resnet50_p95":
+        elif mode in {"paper_resnet50_p95", "paper_resnet50_p88", "paper_resnet50_p73"}:
             off_logit = self.PAPER_RESNET50_INIT_OFF_LOGIT
-            on_logit = off_logit + math.log(.95 / .05)
+            probability = {"paper_resnet50_p95": .95, "paper_resnet50_p88": .88,
+                           "paper_resnet50_p73": .73}[mode]
+            on_logit = off_logit + math.log(probability / (1.0 - probability))
             noise_scale = self.PAPER_RESNET50_INIT_NOISE_SCALE
         elif mode == "fully_open":
             off_logit = self.FULLY_OPEN_OFF_LOGIT
@@ -398,7 +400,7 @@ class GumbelLayer(nn.Module):
             noise_scale = self.FULLY_OPEN_NOISE_SCALE
         else:
             raise ValueError(
-                "init_mode must be one of: 'paper', 'paper_resnet50', 'paper_resnet50_p95', 'fully_open'."
+                "init_mode must be one of: 'paper', 'paper_resnet50', 'paper_resnet50_p95', 'paper_resnet50_p88', 'paper_resnet50_p73', 'fully_open'."
             )
 
         with torch.no_grad():

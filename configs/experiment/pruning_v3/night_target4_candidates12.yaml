@@ -1,6 +1,6 @@
-protocol: pruning_v3_night_target4_v1
+protocol: pruning_v3_night_target4_wide_v2
 config: experiment/pruning_v3/stochastic_st_night_target4
-output: outputs/runs/pruning_stochastic_night_target4_20261207
+output: outputs/runs/pruning_stochastic_night_target4_wide_20261207
 target_completed_models: 4
 max_searches: 12
 parameter_window:
@@ -21,51 +21,52 @@ reference_sha256:
 initializer_model_state_hash: 4cbb6127d128c76362c717bd6c3ea96d248c1ecaf0df90a2b54c0b468cac044e
 split_indices_hash: 0e014034dd7ffb459c07bf57c1b0a8945f9b33208f3ca6c4adb91106b0b5aaf0
 candidates:
-- id: candidate_01
-  lambda_init: 0.003
-  gate_init: paper_resnet50
-  hard_drop: 0.0032
-- id: candidate_02
-  lambda_init: 0.003
-  gate_init: paper_resnet50_p95
-  hard_drop: 0.0032
-- id: candidate_03
-  lambda_init: 0.01
-  gate_init: paper_resnet50
-  hard_drop: 0.0032
-- id: candidate_04
-  lambda_init: 0.01
-  gate_init: paper_resnet50_p95
-  hard_drop: 0.0032
-- id: candidate_05
-  lambda_init: 0.001
-  gate_init: paper_resnet50_p95
-  hard_drop: 0.0032
-- id: candidate_06
-  lambda_init: 0.003
-  gate_init: paper_resnet50
-  hard_drop: 0.0036
-- id: candidate_07
-  lambda_init: 0.003
-  gate_init: paper_resnet50_p95
-  hard_drop: 0.0036
 - id: candidate_08
   lambda_init: 0.01
   gate_init: paper_resnet50
   hard_drop: 0.0036
-- id: candidate_09
-  lambda_init: 0.01
-  gate_init: paper_resnet50_p95
-  hard_drop: 0.0036
-- id: candidate_10
-  lambda_init: 0.001
-  gate_init: paper_resnet50_p95
-  hard_drop: 0.0036
 - id: candidate_11
+  lambda_init: 0.01
+  gate_init: paper_resnet50_p73
+  hard_drop: 0.0032
+- id: candidate_04
+  lambda_init: 0.001
+  gate_init: paper_resnet50_p88
+  hard_drop: 0.0036
+- id: candidate_05
+  lambda_init: 0.001
+  gate_init: paper_resnet50_p73
+  hard_drop: 0.0032
+- id: candidate_01
   lambda_init: 0.001
   gate_init: paper_resnet50
   hard_drop: 0.0032
+- id: candidate_07
+  lambda_init: 0.01
+  gate_init: paper_resnet50
+  hard_drop: 0.0032
+- id: candidate_09
+  lambda_init: 0.01
+  gate_init: paper_resnet50_p88
+  hard_drop: 0.0032
+- id: candidate_06
+  lambda_init: 0.001
+  gate_init: paper_resnet50_p73
+  hard_drop: 0.0036
+- id: candidate_10
+  lambda_init: 0.01
+  gate_init: paper_resnet50_p88
+  hard_drop: 0.0036
 - id: candidate_12
+  lambda_init: 0.01
+  gate_init: paper_resnet50_p73
+  hard_drop: 0.0036
+- id: candidate_02
   lambda_init: 0.001
   gate_init: paper_resnet50
   hard_drop: 0.0036
+- id: candidate_03
+  lambda_init: 0.001
+  gate_init: paper_resnet50_p88
+  hard_drop: 0.0032
+candidate_order_seed: 20261207

@@ -4,9 +4,9 @@ defaults:
   - _self_
 
 model:
-  lambda_coef: 0.003
+  lambda_coef: 0.001
 training_arguments:
   adaptive_lambda:
-    alpha_init: 0.003
+    alpha_init: 0.001
 one_shot:
-  night_size_window_sweep: target4_v1
+  night_size_window_sweep: target4_wide_v2

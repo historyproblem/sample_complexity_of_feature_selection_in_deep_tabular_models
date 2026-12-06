@@ -21,14 +21,15 @@ DEFAULT=ROOT/"configs/experiment/pruning_v3/night_target4_candidates12.yaml"
 
 def load_manifest(path=DEFAULT):
     m=yaml.safe_load(Path(path).read_text())
-    queue.require(m["protocol"]=="pruning_v3_night_target4_v1" and m["config"]=="experiment/pruning_v3/stochastic_st_night_target4"
+    queue.require(m["protocol"]=="pruning_v3_night_target4_wide_v2" and m["config"]=="experiment/pruning_v3/stochastic_st_night_target4"
                   and m["seed"]==42 and m["target_completed_models"]==4
                   and m["max_searches"]==len(m["candidates"])==12,"Expected12candidates and4completed models")
     queue.require(m["parameter_window"]=={"minimum":17500000,"maximum":23000000},"Expected17.5-23.0M inclusive window")
     queue.require((m["search_epochs"],m["recovery_epochs"],m["soft_drop"],m["warmup"],m["cpu_threads"])
                   ==(60,90,.00025,10,8),"Common training/search recipe changed")
+    queue.require(m["candidate_order_seed"] == 20261207, "Candidate order seed changed")
     signatures={(r["lambda_init"],r["gate_init"],r["hard_drop"]) for r in m["candidates"]}
-    expected={(a,g,h) for a in (.001,.003,.01) for g in ("paper_resnet50","paper_resnet50_p95") for h in (.0032,.0036)}
+    expected={(a,g,h) for a in (.001,.01) for g in ("paper_resnet50","paper_resnet50_p88","paper_resnet50_p73") for h in (.0032,.0036)}
     queue.require(signatures==expected and len({r["id"] for r in m["candidates"]})==12,"Expected the full distinct12point grid")
     for row in m["candidates"]:
         queue.require(set(row)=={"id","lambda_init","gate_init","hard_drop"}
