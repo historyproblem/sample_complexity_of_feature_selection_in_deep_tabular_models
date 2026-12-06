@@ -81,17 +81,28 @@ running queues' source untouched. Main root supplies existing data/immutable inp
 night_stamp=$(date +%Y%m%d_%H%M%S)
 night_tree="outputs/pro_model_review/night_target4_${night_stamp}"
 night_log="pruning_night_target4_${night_stamp}.log"
+night_output="outputs/runs/pruning_stochastic_night_target4_wide_${night_stamp}"
 if git fetch origin &&
    git worktree add --detach "$night_tree" origin/feature/resnet50-night-target4; then
   nohup env OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 \
     .venv/bin/python -u "$night_tree/scripts/run_stochastic_st_night_target4.py" \
-      --shared-root "$PWD" \
+      --shared-root "$PWD" --output "$night_output" \
     > "$night_log" 2>&1 < /dev/null &
   tail -f "$night_log"
 fi
 ```
 
-Output `outputs/runs/pruning_stochastic_night_target4_wide_20261207`.
+The command creates a new queue under
+`outputs/runs/pruning_stochastic_night_target4_wide_<timestamp>`.
+Without `--output`, the manifest default remains
+`outputs/runs/pruning_stochastic_night_target4_wide_20261207`.
+A pre-existing incomplete search is retained and blocks training with a diagnostic
+showing missing files and saved epoch/update counts. `selection.json` is written
+after search/checkpoint selection; its absence is not evidence of zero training.
+A fresh output starts a NEW search, not an exact continuation. To reuse completed
+results, rerun with the original output and unchanged code/manifest; do not generate
+a new timestamp for a resume. Keep old partial directories for diagnostics.
+
 Progress/skip reasons: `night_state.json`; all candidate rows: `night_comparison.csv`.
 Selected weights retained even on skips: `<candidate>/internal/search/selected_checkpoint.pt`.
 Accepted model: `<candidate>/internal/recovery/inherited/deployment.pt`.

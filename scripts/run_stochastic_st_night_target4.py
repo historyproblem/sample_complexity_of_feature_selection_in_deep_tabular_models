@@ -66,6 +66,30 @@ def persist(output,state):
     temporary.replace(path)
 
 
+
+def review_existing_search(source,config,manifest,row,reviewer):
+    """A directory is not evidence that a selected search is complete."""
+    missing=[name for name in queue.SOURCE_FILES if not (source/name).is_file()]
+    if missing:
+        details="saved state unavailable"
+        state_path=source/"one_shot_state.json"
+        if state_path.is_file():
+            try:
+                saved=queue.read_json(state_path)
+                ledger=saved.get("shared_search_ledger",{})
+                details=(f"saved status={saved.get('status','unknown')}; "
+                         f"completed_search_epochs={ledger.get('search_epochs_consumed','unknown')}/60; "
+                         f"optimizer_updates={ledger.get('optimizer_updates','unknown')}")
+            except (OSError,ValueError,TypeError,AttributeError):
+                details="saved state unreadable"
+        raise ValueError(f"Incomplete search retained: {source}\n"
+                         f"Missing: {', '.join(missing)}\n{details}\n"
+                         "Queue stopped; no further training will be started. Existing files will not be overwritten. "
+                         "To start a separate fresh queue, pass --output FRESH_DIRECTORY. "
+                         "This starts a new search; it does not resume incomplete training.")
+    return reviewer(source,config,manifest,row,from_old_queue=False)
+
+
 def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None,check_recovery=None):
     from net_complexity.training.one_shot_pruning import run_one_shot_pruning
     from stochastic_pruning_test import DeploymentTests
@@ -87,7 +111,7 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
     for row in manifest["candidates"]:
         source=output/row["id"]/"internal/search";recovery=output/row["id"]/"internal/recovery"
         review=None
-        if source.exists():review=reviewer(source,configs[row["id"]],manifest,row,from_old_queue=False)
+        if source.exists():review=review_existing_search(source,configs[row["id"]],manifest,row,reviewer)
         if recovery.exists():
             queue.require(review is not None,"Recovery has no matching search")
             check_recovery(recovery,configs[row["id"]],review)
@@ -106,7 +130,7 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
             with progress_profile(identifier):
                 if not source.exists():
                     trainer(cfg,source,search_only=True,bounded_checkpoints=True,keep_epoch_checkpoints=False)
-                review=reviewer(source,cfg,manifest,row,from_old_queue=False)
+                review=review_existing_search(source,cfg,manifest,row,reviewer)
                 state["searches_completed"]+=1
                 record.update(physical_parameters=review["physical_parameters"],
                     search_validation_accuracy=review["validation_accuracy"],selected_search_epoch=review["selected_epoch"],

@@ -35,7 +35,9 @@ def fake_runtime(parameters,events):
         identifier=path.parent.parent.name
         if kwargs.get("search_only"):
             events.append(("search",identifier));path.mkdir(parents=True)
-            (path/"selected_checkpoint.pt").write_bytes(b'fake retained checkpoint')
+            for name in night.queue.SOURCE_FILES:
+                target=path/name;target.parent.mkdir(parents=True,exist_ok=True)
+                target.write_bytes(b'fake retained checkpoint')
         else:
             events.append(("recovery",identifier));path.mkdir(parents=True)
             kwargs["frozen_deployment_callback"](None,None,None)
@@ -129,3 +131,41 @@ def test_saved_order_is_one_independent_shuffle_not_training_seed():
         assert cfg.model.gumbel_init_mode==row["gate_init"]
         assert cfg.model.backbone.resnet_block.temperature==1
         assert cfg.model.backbone.resnet_block.beta==1
+
+
+@pytest.mark.parametrize("state_bytes,expected", [
+    (b'{"status":"running","shared_search_ledger":{"search_epochs_consumed":17,"optimizer_updates":5999}}',
+     "completed_search_epochs=17/60"),
+    (b'{"status":"running","shared_search_ledger":{"search_epochs_consumed":0,"optimizer_updates":0}}',
+     "completed_search_epochs=0/60"),
+    (b'broken json',"saved state unreadable"),
+])
+def test_incomplete_search_is_reported_before_any_fit_and_preserved(tmp_path,state_bytes,expected):
+    m=night.load_manifest();events=[]
+    # A later candidate is incomplete: no earlier fresh candidate may start either.
+    source=tmp_path/"out"/m["candidates"][2]["id"]/"internal/search"
+    source.mkdir(parents=True)
+    (source/"resolved_config.yaml").write_bytes(b'existing config')
+    (source/"one_shot_state.json").write_bytes(state_bytes)
+    (source/"epoch_checkpoint.pt").write_bytes(b'existing weights')
+    before={str(p.relative_to(source)):p.read_bytes() for p in source.rglob("*") if p.is_file()}
+    train,review,check=fake_runtime([20000000]*12,events)
+    with pytest.raises(ValueError,match="Incomplete search retained") as error:
+        night.execute(m,tmp_path/"out",tmp_path/"reference",trainer=train,reviewer=review,
+                      tester_class=FakeTester,check_recovery=check)
+    assert expected in str(error.value) and "selection.json" in str(error.value)
+    assert "--output FRESH_DIRECTORY" in str(error.value)
+    assert events==[]
+    assert before=={str(p.relative_to(source)):p.read_bytes() for p in source.rglob("*") if p.is_file()}
+
+
+def test_explicit_new_output_avoids_partial_search_without_removing_it(tmp_path):
+    m=night.load_manifest();events=[];FakeTester.events=events
+    old=tmp_path/"old_output"/m["candidates"][0]["id"]/"internal/search"
+    old.mkdir(parents=True);(old/"one_shot_state.json").write_bytes(b'old incomplete state')
+    train,review,check=fake_runtime([20000000]*12,events)
+    result=night.execute(m,tmp_path/"new_output",tmp_path/"reference",trainer=train,reviewer=review,
+                         tester_class=FakeTester,check_recovery=check)
+    assert result["status"]=="target_completed"
+    assert sum(e[0]=="search" for e in events)==4
+    assert (old/"one_shot_state.json").read_bytes()==b'old incomplete state'
