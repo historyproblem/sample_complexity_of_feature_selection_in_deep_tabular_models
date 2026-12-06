@@ -1,0 +1,12 @@
+# @package _global_
+defaults:
+  - /experiment/pruning_v3/stochastic_st_inherited
+  - _self_
+
+model:
+  lambda_coef: 0.003
+training_arguments:
+  adaptive_lambda:
+    alpha_init: 0.003
+one_shot:
+  night_size_window_sweep: target4_v1

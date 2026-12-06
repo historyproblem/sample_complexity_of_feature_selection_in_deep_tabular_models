@@ -1,0 +1,186 @@
+"""Search at most12candidates; recover/test only in-window models; stop after4."""
+import argparse
+import csv
+import json
+import os
+from pathlib import Path
+import sys
+
+from omegaconf import OmegaConf
+import yaml
+
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/"scripts"))
+import run_stochastic_st_followup as queue
+import run_stochastic_st_full4 as fresh
+from net_complexity.training.one_shot_pruning_config import compose_config, validate_config
+from net_complexity.training.one_shot_progress import progress_style,progress_profile
+
+DEFAULT=ROOT/"configs/experiment/pruning_v3/night_target4_candidates12.yaml"
+
+
+def load_manifest(path=DEFAULT):
+    m=yaml.safe_load(Path(path).read_text())
+    queue.require(m["protocol"]=="pruning_v3_night_target4_v1" and m["config"]=="experiment/pruning_v3/stochastic_st_night_target4"
+                  and m["seed"]==42 and m["target_completed_models"]==4
+                  and m["max_searches"]==len(m["candidates"])==12,"Expected12candidates and4completed models")
+    queue.require(m["parameter_window"]=={"minimum":17500000,"maximum":23000000},"Expected17.5-23.0M inclusive window")
+    queue.require((m["search_epochs"],m["recovery_epochs"],m["soft_drop"],m["warmup"],m["cpu_threads"])
+                  ==(60,90,.00025,10,8),"Common training/search recipe changed")
+    signatures={(r["lambda_init"],r["gate_init"],r["hard_drop"]) for r in m["candidates"]}
+    expected={(a,g,h) for a in (.001,.003,.01) for g in ("paper_resnet50","paper_resnet50_p95") for h in (.0032,.0036)}
+    queue.require(signatures==expected and len({r["id"] for r in m["candidates"]})==12,"Expected the full distinct12point grid")
+    for row in m["candidates"]:
+        queue.require(set(row)=={"id","lambda_init","gate_init","hard_drop"}
+                      and row["id"].replace("_", "").isalnum(),"Invalid candidate fields/id")
+    return m
+
+
+def in_window(parameters,manifest):
+    w=manifest["parameter_window"]
+    return w["minimum"]<=parameters<=w["maximum"]
+
+
+def configured(manifest,row,dense,device="cuda:0"):
+    cfg=compose_config(manifest["config"],[f"model.lambda_coef={row['lambda_init']}",
+        f"training_arguments.adaptive_lambda.alpha_init={row['lambda_init']}",
+        f"training_arguments.adaptive_lambda.soft_drop={manifest['soft_drop']}",
+        f"training_arguments.adaptive_lambda.hard_drop={row['hard_drop']}",
+        f"model.gumbel_init_mode={row['gate_init']}"],dense_source=dense)
+    cfg.device=device
+    validate_config(cfg)
+    return cfg
+
+
+def persist(output,state):
+    queue.write_json(output/"night_state.json",state)
+    rows=[]
+    for record in state["candidates"]:
+        rows.append({k:record.get(k) for k in ("id","lambda_init","gate_init","hard_drop","status",
+            "physical_parameters","search_validation_accuracy","selected_search_epoch","fallback_used",
+            "recovery_validation_accuracy","test_accuracy")})
+    path=output/"night_comparison.csv";temporary=path.with_suffix(".csv.tmp")
+    with temporary.open("w",newline="") as stream:
+        writer=csv.DictWriter(stream,fieldnames=list(rows[0]));writer.writeheader();writer.writerows(rows)
+    temporary.replace(path)
+
+
+def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None,check_recovery=None):
+    from net_complexity.training.one_shot_pruning import run_one_shot_pruning
+    from stochastic_pruning_test import DeploymentTests
+    trainer=trainer or run_one_shot_pruning
+    reviewer=reviewer or queue.review_source
+    tester_class=tester_class or DeploymentTests
+    check_recovery=check_recovery or queue.check_completed
+    output.mkdir(parents=True,exist_ok=True)
+    configs={row["id"]:configured(manifest,row,dense) for row in manifest["candidates"]}
+    identity={"manifest":manifest,"code_sha256":{name:queue.digest(ROOT/name) for name in (
+        "scripts/run_stochastic_st_night_target4.py","src/net_complexity/models/feature_selection.py",
+        "src/net_complexity/training/one_shot_pruning.py","src/net_complexity/training/one_shot_pruning_config.py")},
+        "configuration_sha256":{identifier:queue.object_hash(OmegaConf.to_container(cfg,resolve=True))
+                                for identifier,cfg in configs.items()}}
+    receipt=output/"night_manifest.json"
+    if receipt.exists():queue.require(queue.read_json(receipt)==identity,"Night grid/code changed; use a fresh output")
+    else:queue.write_json(receipt,identity)
+    # Refuse partial/mismatched prior artifacts BEFORE any new fit on resume.
+    for row in manifest["candidates"]:
+        source=output/row["id"]/"internal/search";recovery=output/row["id"]/"internal/recovery"
+        review=None
+        if source.exists():review=reviewer(source,configs[row["id"]],manifest,row,from_old_queue=False)
+        if recovery.exists():
+            queue.require(review is not None,"Recovery has no matching search")
+            check_recovery(recovery,configs[row["id"]],review)
+    state={"status":"running","target_completed_models":4,"completed_models":[],"searches_completed":0,
+           "parameter_window":manifest["parameter_window"],"test_based_acceptance":False,
+           "candidates":[{**row,"status":"not_attempted"} for row in manifest["candidates"]]}
+    persist(output,state)
+    try:
+        for row,record in zip(manifest["candidates"],state["candidates"]):
+            if len(state["completed_models"])>=manifest["target_completed_models"]:break
+            identifier=row["id"];cfg=configs[identifier]
+            source=output/identifier/"internal/search";recovery=output/identifier/"internal/recovery"
+            record["status"]="searching";persist(output,state)
+            print(f"[night] {identifier}: lambda_init={row['lambda_init']}, gate_init={row['gate_init']}, "
+                  f"hard={row['hard_drop']}; {'reuse completed search' if source.exists() else 'search60'}",flush=True)
+            with progress_profile(identifier):
+                if not source.exists():
+                    trainer(cfg,source,search_only=True,bounded_checkpoints=True,keep_epoch_checkpoints=False)
+                review=reviewer(source,cfg,manifest,row,from_old_queue=False)
+                state["searches_completed"]+=1
+                record.update(physical_parameters=review["physical_parameters"],
+                    search_validation_accuracy=review["validation_accuracy"],selected_search_epoch=review["selected_epoch"],
+                    fallback_used=review["fallback_used"])
+                if not in_window(review["physical_parameters"],manifest):
+                    record["status"]="skipped_parameter_window";persist(output,state)
+                    print(f"[night] {identifier}: SKIP {review['physical_parameters']:,}parameters; "
+                          "search checkpoint retained, no recovery/test",flush=True)
+                    continue
+                record["status"]="recovering";persist(output,state)
+                tester=tester_class(output/"evaluations"/identifier,[identifier],"cuda:0",branches=("inherited",))
+                if recovery.exists():
+                    check_recovery(recovery,cfg,review);tester.existing(recovery)
+                else:
+                    trainer(cfg,recovery,reuse_search_from=source,bounded_checkpoints=True,
+                        keep_epoch_checkpoints=False,frozen_deployment_callback=tester.callback(cfg))
+                branch=check_recovery(recovery,cfg,review)
+                test=tester.finish()
+                queue.require(test["status"]=="completed" and len(test["runs"])==1,
+                              "Recovery test incomplete; retry inference without retraining")
+                record.update(status="completed",recovery_validation_accuracy=branch["validation"]["accuracy"],
+                              test_accuracy=test["runs"][0]["test"]["accuracy"])
+                state["completed_models"].append(identifier);persist(output,state)
+                print(f"[night] complete{len(state['completed_models'])}/4: {identifier}, "
+                      f"P={review['physical_parameters']:,},test={record['test_accuracy']:.2%}",flush=True)
+        state["status"]="target_completed" if len(state["completed_models"])==4 else "exhausted_candidates"
+        state["training_epochs_attributed"]=60*state["searches_completed"]+90*len(state["completed_models"])
+        persist(output,state)
+        print(f"[night] {state['status']}: {len(state['completed_models'])}/4fullmodels, "
+              f"{state['searches_completed']}/12searches; results={output/'night_comparison.csv'}",flush=True)
+        return state
+    except BaseException as exc:
+        state.update(status="failed_or_interrupted",error=f"{type(exc).__name__}: {exc}")
+        persist(output,state)
+        raise
+
+
+def main(argv=None):
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config",type=Path,default=DEFAULT)
+    parser.add_argument("--shared-root",type=Path,default=Path.cwd())
+    parser.add_argument("--output",type=Path)
+    parser.add_argument("--dry-run",action="store_true")
+    parser.add_argument("--inspect",action="store_true")
+    args=parser.parse_args(argv);m=load_manifest(args.config)
+    shared=args.shared_root.resolve();output=(args.output or shared/m["output"]).resolve()
+    if args.dry_run:
+        plan={"target_full_models":4,"max_searches":12,"parameter_window":m["parameter_window"],
+            "minimum_training_epochs_if_first_four_qualify":600,"maximum_training_epochs":1080,
+            "selection":"normal validation-selected search checkpoint, then physical parameter window only",
+            "stop_after_four_recovery_and_tests":True,"candidates":m["candidates"]}
+        print(json.dumps(plan,indent=2));return plan
+    import torch
+    queue.require(torch.cuda.is_available(),"CUDA required; no local CPU/MPS training")
+    torch.set_num_threads(8);os.chdir(shared)
+    study={**m,"reference_output":m["reference_output"]}
+    candidates=[shared/m["reference_output"],shared/"outputs/baseline/one_shot_dense_reference_seed42",
+                shared/"outputs/runs/epoch_split_dense_reference_seed42_fresh"]
+    dense=next((p for p in candidates if fresh.matching_reference(p,m)),candidates[0])
+    reference_args=argparse.Namespace(output=output/"reference_cache",dense_source=dense,
+                                     reference_archive=shared/fresh.REFERENCE_ARCHIVE)
+    fresh.prepare_reference(study,reference_args)
+    configs=[configured(m,row,reference_args.dense_source) for row in m["candidates"]]
+    for cfg in configs:
+        inputs=queue.validate_inputs(cfg)
+        queue.require(inputs["sha256"]==m["reference_sha256"] and inputs["initializer_model_state_hash"]==m["initializer_model_state_hash"],
+                      "Immutable reference/initializer differs")
+    if args.inspect:
+        print("All12recipes and immutable inputs verified; no training",flush=True);return
+    output.mkdir(parents=True,exist_ok=True)
+    with queue.queue_lock(output),progress_style(heartbeat_seconds=120,detailed_epochs=False):
+        return execute(m,output,reference_args.dense_source)
+
+
+if __name__=="__main__":
+    result=main()
+    if isinstance(result,dict) and result.get("status")=="exhausted_candidates":
+        raise SystemExit(2)

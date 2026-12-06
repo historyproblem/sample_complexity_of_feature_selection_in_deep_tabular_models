@@ -112,6 +112,7 @@ def validate_config(config):
     protocol = one.get("protocol")
     if protocol == ABLATION_PROTOCOL:
         fixed = "fixed_search_lambda" in one
+        night = "night_size_window_sweep" in one
         weak_initial = "lambda_initialization_ablation" in one
         timing = "lambda_timing_ablation" in one
         if timing:
@@ -124,6 +125,8 @@ def validate_config(config):
         }
         if timing:
             _keys.add("lambda_timing_ablation")
+        if night:
+            _keys.add("night_size_window_sweep")
         if weak_initial:
             _keys.add("lambda_initialization_ablation")
         if fixed:
@@ -147,6 +150,13 @@ def validate_config(config):
                      and plain["model"]["lambda_coef"] == one["fixed_search_lambda"]
                      and plain["training_arguments"]["adaptive_lambda"]["alpha_init"] == one["fixed_search_lambda"],
                      "fixed search lambda must match the approved coefficient")
+        if night:
+            _require(not fixed and not timing and not weak_initial and inherited_stochastic
+                     and one["night_size_window_sweep"] == "target4_v1", "Invalid night-size-window ablation")
+            _require(plain["model"]["gumbel_init_mode"] in {"paper_resnet50", "paper_resnet50_p95"},
+                     "Night probes allow only original or p95 gate initialization")
+            _require(plain["model"]["lambda_coef"] == plain["training_arguments"]["adaptive_lambda"]["alpha_init"]
+                     and plain["model"]["lambda_coef"] in (.001,.003,.01), "Night probes preserve the approved initial lambdas")
         if weak_initial:
             _require(not fixed and not timing and inherited_stochastic
                      and one["lambda_initialization_ablation"] == "weaker_lambda_v1",
@@ -185,7 +195,7 @@ def validate_config(config):
                  and plain["optimizer"]["weight_decay"] == 0.0005
                  and plain["scheduler"]["eta_min"] == 0, "size-ablation optimizer recipe changed")
         adaptive = plain["training_arguments"]["adaptive_lambda"]
-        allowed_initial = ((.0003, .0001) if weak_initial else
+        allowed_initial = ((.001,.003,.01) if night else (.0003, .0001) if weak_initial else
                            FIXED_SEARCH_LAMBDAS if fixed else ((0.001, 0.01) if timing else (0.001,)))
         _require(adaptive["alpha_init"] in allowed_initial and adaptive["alpha_min"] == 1e-8
                  and adaptive["alpha_max"] == 80,
