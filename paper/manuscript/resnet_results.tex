@@ -3,23 +3,23 @@
 \begin{figure*}[t]
   \centering
   \includegraphics[width=\textwidth]{figures/resnet50_cifar10_selected.pdf}
-  \caption{ResNet-50 on CIFAR-10.
-    Ours uses sampled straight-through gates during search and inherits
-    surviving weights for gate-free recovery. Colors identify methods;
-    faint lines connect points by increasing parameter count and do not
-    indicate pruning order. Fixed networks use physical parameter counts;
-    Stochastic Depth uses expected active counts and AIG uses
-    validation-mean active counts. Both dynamic methods retain the full
-    backbone in storage. Historical training protocols differ.}
+ \caption{ResNet-50 on CIFAR-10. Accuracy--size trade-off for
+  one-shot and iterative pruning, structural-pruning comparators
+  and dynamic baselines. Ours uses sampled straight-through gates
+  during search and inherits surviving weights for gate-free recovery.
+  Fixed networks use physical parameter counts. Dynamic methods retain
+  the full backbone; active counts are validation means for AIG and
+  expectations for Stochastic Depth. Historical training protocols differ.}
   \label{fig:resnet-cifar-tradeoff}
-  \Description{Test accuracy versus reported parameter count for eight
-    method series, with identical circular markers and a different color
-    for each method. Ours contains eight stochastic-ST results;
-    Ours iterative channels and Ours iterative layers identify the
-    two historical iterative series of our method.}
+
+\Description{Test accuracy versus physical or active parameter count
+  for our one-shot method, our historical iterative channel and block
+  pruning methods, DepGraph, AutoPruner, ConvNet-AIG, Stochastic Depth
+  and the dense baseline.}
 \end{figure*}
 
 \paragraph{One-shot pruning.}
+\text{TODO: Single-pass channel pruning.  vs One-shot pruning why different names? + fix order of paragraphs (iterative + single not reverse)}
 Figure~\ref{fig:resnet-cifar-tradeoff} shows the stochastic-ST
 comparison. Table~\ref{tab:resnet-cifar-all} reports the earlier one-shot
 sweeps and comparator measurements. The dense
@@ -51,6 +51,8 @@ parameters. The budget-only series $\rho=0.05$ retains 15.475M parameters with
 Table~\ref{tab:resnet-notebook-trajectories}.
 
 \paragraph{Block pruning.}
+\colorbox{red!100}{red}
+\text{TODO: do we need it, mb remove?}
 Four historical block-pruning models in Figure~\ref{fig:additional-pruning-trajectories}(b) span 15.266--18.974M parameters and 92.80--93.27\%
 reported accuracy. Their final and preceding recovery models
 have the same parameter count but different accuracies;
@@ -58,7 +60,7 @@ they are separate checkpoints, not seed repetitions.
 
 % Existing rows retain their previously reported precision and accuracy changes.
 \input{generated/resnet_iterative_final_rows}
-\begin{table*}[t]
+\begin{table*}[h]
   \caption{ResNet-50/CIFAR-10 one-shot and comparator results, with the three
     final iterative channel-pruning models. All 30 iterative checkpoints
     are listed in Table~\ref{tab:resnet-notebook-trajectories}. Params: reported parameter

@@ -1,0 +1,69 @@
+% TODO (Kirill): add the planned method analysis in Results and Analysis.
+
+
+\clearpage
+\raggedbottom
+
+\section{Ablation Studies}
+\label{sec:ablation-studies}
+
+We examine recovery initialization, sparsity scheduling and gate placement
+on ResNet-50/CIFAR-10, and entropy regularization on
+MobileNetV2/TinyImageNet-200. Detailed numerical results are reported in
+Appendix~\ref{app:ablation-results}. Test comparisons are exploratory.
+
+\paragraph*{Weight inheritance.}
+For the selected architectures shown below, inheriting search weights
+gives higher recovery accuracy than random initialization. Each pair
+uses the same pruned architecture, so model size does not explain the gap.
+These examples illustrate how search-trained parameters can provide
+a useful starting point for recovery.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/weight_inheritance_selected_5pairs.pdf}
+\caption{Selected weight-inheritance comparisons on
+  ResNet-50/CIFAR-10. Each pair uses the same pruned architecture.
+  Accuracy is measured on the official test set after recovery.}
+\label{fig:resnet-cifar-ablations}
+\end{figure}
+
+\paragraph*{Internal and output channel gates.}
+Internal gating produced a smaller network at similar accuracy in the
+earlier fixed-coefficient comparison. This motivates placing gates inside
+bottlenecks, where intermediate widths can change while residual output
+dimensions remain fixed. The runs use different pruning budgets and
+architectures, so they do not establish an accuracy advantage at matched
+model sizes.
+
+\paragraph*{Adaptive sparsity scheduling.}
+The displayed adaptive runs provide favorable accuracy--size combinations
+relative to the shown fixed-coefficient runs. Fixed coefficients also
+produce compact models, but their performance depends strongly on the
+chosen value. This motivates validation-driven sparsity control.
+The adaptive runs differ in their search settings. This comparison
+therefore does not isolate the effect of feedback alone.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/adaptive_vs_fixed_lambda_ge_0p01.pdf}
+\caption{Adaptive and fixed sparsity coefficients on
+  ResNet-50/CIFAR-10. Fixed coefficients satisfy $\lambda\geq0.01$.
+  Test accuracy and physical parameter counts are measured after recovery.}
+\label{fig:adaptive-fixed-lambda}
+\end{figure}
+
+\paragraph*{Entropy regularization.}
+Positive entropy regularization shifts opening scores toward less
+polarized values. Under the same selection threshold, this changes which
+channels are removed; the examined runs retain fewer output channels
+than the zero-entropy control. These distributions show an effect on
+selection, but do not establish an accuracy benefit.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/beta_opening_scores.pdf}
+\caption{Opening-score distributions for one-cycle MobileNetV2
+  pruning on TinyImageNet-200 with different entropy coefficients.}
+\label{fig:beta-channel-ablation}
+\end{figure}

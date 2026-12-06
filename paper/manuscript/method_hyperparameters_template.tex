@@ -30,6 +30,17 @@
   \begin{tabular}{@{}p{0.39\textwidth}*{4}{p{0.135\textwidth}}@{}}
     \toprule
     Hyperparameter / setting & M iterative & M one-pass & R iterative & R one-shot \\
+        \midrule
+    \multicolumn{5}{l}{\textit{Optimization}} \\
+    Optimizer & AdamW & AdamW & AdamW & AdamW \\
+    Batch size & 128 & 128 & 128 & 128 \\
+    Base initial learning rate & $10^{-3}$ & $10^{-3}$ & $10^{-3}$ & $10^{-3}$ \\
+    Initial LR: ImageNet-initialized weights & $10^{-4}$ & $10^{-4}$ & -- & -- \\
+    Weight decay: network parameters & $5\cdot10^{-4}$ & $5\cdot10^{-4}$ & $5\cdot10^{-4}$ & $5\cdot10^{-4}$ \\
+    Weight decay: gate logits (search only) & $5\cdot10^{-4}$ & $5\cdot10^{-4}$ & $5\cdot10^{-4}$ & 0 \\
+    Learning-rate scheduler & Cosine & Cosine & Cosine & Cosine \\
+    Minimum learning rate & 0 & 0 & 0 & 0 \\
+    Optimizer and scheduler reset & Each phase & Each phase & Each phase & Each phase \\
     \midrule
     \multicolumn{5}{l}{\textit{Gates and regularization}} \\
     Gate placement / groups & Hidden + output & Hidden + output & Output & Internal / 32 \\
