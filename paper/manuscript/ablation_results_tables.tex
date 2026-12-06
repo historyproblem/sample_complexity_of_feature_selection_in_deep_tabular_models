@@ -1,0 +1,56 @@
+\begin{table}[!htbp]
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\caption{Complete recovery-initialization results at fixed pruned architectures. The figure displays a selected subset. Accuracy is official CIFAR-10 test accuracy in percent; $\Delta$ is inherited minus random initialization in percentage points.}
+\label{tab:ablation-weights}
+\begin{tabular}{@{}rrrr@{}}
+\toprule
+Params (M) & Inherited & Random init. & $\Delta$ \\
+\midrule
+5.964 & 93.29 & 92.88 & $+0.41$ \\
+6.243 & 93.18 & 92.87 & $+0.31$ \\
+6.450 & 93.48 & 92.47 & $+1.01$ \\
+6.559 & 93.17 & 92.17 & $+1.00$ \\
+9.081 & 93.51 & 93.05 & $+0.46$ \\
+16.678 & 93.48 & 93.01 & $+0.47$ \\
+20.653 & 93.08 & 93.11 & $-0.03$ \\
+21.363 & 93.46 & 93.18 & $+0.28$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[!htbp]
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\caption{Completed constant-coefficient runs on ResNet-50/CIFAR-10. Sizes are physical parameters; GMACs count convolutional and linear operations per image. Test accuracy is in percent.}
+\label{tab:ablation-fixed-lambda}
+\begin{tabular}{@{}rrrr@{}}
+\toprule
+$\lambda$ & Params (M) & GMACs & Test (\%) \\
+\midrule
+0.0001 & 23.547 & 1.298 & 93.62 \\
+0.001 & 23.547 & 1.298 & 93.89 \\
+0.01 & 23.507 & 1.297 & 93.57 \\
+0.1 & 21.336 & 1.262 & 93.14 \\
+0.25 & 15.799 & 1.173 & 93.39 \\
+0.5 & 11.436 & 1.068 & 93.52 \\
+1 & 9.711 & 0.934 & 93.66 \\
+2 & 7.126 & 0.587 & 92.94 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[!htbp]
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\caption{Historical gate-placement comparison with fixed sparsity coefficient. Architectures and pruning budgets differ. Accuracy is official test accuracy in percent.}
+\label{tab:ablation-gate-location}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Gate location & Params (M) & Test (\%) \\
+\midrule
+Internal & 12.983 & 93.23 \\
+Output & 20.189 & 93.16 \\
+\bottomrule
+\end{tabular}
+\end{table}

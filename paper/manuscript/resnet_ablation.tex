@@ -1,0 +1,37 @@
+\label{sec:ablation-studies}
+
+We examine recovery initialization and gate placement on
+ResNet-50/CIFAR-10. Test accuracy is measured after validation-based
+checkpoint selection. The comparisons are exploratory, as their outcomes
+informed subsequent experiments.
+
+\paragraph*{Weight inheritance.}
+For the selected architectures shown in
+Figure~\ref{fig:resnet-cifar-ablations}, inheriting search weights gives
+higher recovery accuracy than random initialization. The architecture
+is held fixed within each pair, so model size does not explain the gap.
+These examples illustrate how search-trained parameters can provide
+a useful starting point for recovery. Numerical results are reported
+in Table~\ref{tab:ablation-weights}.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/weight_inheritance_selected_5pairs.pdf}
+  \caption{Selected weight-inheritance comparisons on ResNet-50/CIFAR-10.
+    Each pair uses the same pruned architecture with inherited weights
+    or random initialization. Accuracy is measured on the official
+    test set after recovery; sizes are physical parameter counts.}
+  \Description{Selected pruned architectures are evaluated with
+    inherited weights and random initialization. Inherited weights
+    give higher test accuracy in the displayed pairs.}
+  \label{fig:resnet-cifar-ablations}
+\end{figure*}
+
+\paragraph*{Internal and output channel gates.}
+Internal gating produced a smaller network than output gating at
+similar accuracy in the earlier fixed-coefficient comparison
+(Table~\ref{tab:ablation-gate-location}). This motivates placing gates
+inside bottlenecks, where intermediate widths can change while residual
+output dimensions remain fixed. The runs use different pruning budgets
+and yield different architectures, so they do not establish an accuracy
+advantage at matched model sizes.
