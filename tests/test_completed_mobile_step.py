@@ -62,7 +62,7 @@ def test_dry_run_counts_mobile_inference_as_zero_training_epochs(tmp_path):
     plan=launch.main(["--dry-run","--shared-root",str(tmp_path)])
     assert plan["new_training_epochs"]==300
     assert plan["completed_mobile_test"]["training_epochs"]==0
-    assert plan["completed_mobile_test"]["run_id"]=="run01_l003_gap6_10_w5"
+    assert plan["completed_mobile_test"]["selection"]=="all_completed"
     assert not list(tmp_path.iterdir())
 
 
@@ -71,3 +71,42 @@ def test_cuda_guard_prevents_local_mobile_inference(tmp_path,monkeypatch):
     with pytest.raises(ValueError,match="CUDA required"):
         launch.mobile_test_step(tmp_path)
     assert not list(tmp_path.iterdir())
+
+
+def test_all_three_completed_models_are_tested_and_unfinished_model_is_skipped(tmp_path,monkeypatch):
+    import yaml
+    cohort=tmp_path/"cohort"
+    cohort.mkdir()
+    ids=["run01","run02","run03","run04"]
+    (cohort/"cohort_manifest.json").write_text(json.dumps({"fingerprint":"same",
+        "manifest":{"runs":[{"id":name} for name in ids]}}))
+    checkpoints=[]
+    for index,name in enumerate(ids):
+        stage=cohort/"recoveries"/name;stage.mkdir(parents=True)
+        record={"status":"running" if name=="run04" else "completed","fingerprint":"same"}
+        if name!="run04":
+            path=stage/"final/stamp/checkpoints/best.pt";path.parent.mkdir(parents=True)
+            path.write_bytes(name.encode());checkpoints.append(path)
+            (path.parent.parent/"config_resolved.yaml").write_text('{}')
+            record.update(result={"physical_parameters":100+index},
+                artifacts={path.relative_to(stage).as_posix():evaluate.file_hash(path)})
+        (stage/"cohort_stage.json").write_text(json.dumps(record))
+    spec={"protocol":"completed_mobilenet_tests_v2","selection":"all_completed",
+          "cohort":"cohort","output":"test_results","runtime_commit":"unused","data":"unused"}
+    spec_file=tmp_path/"spec.yaml";spec_file.write_text(yaml.safe_dump(spec))
+    selected,skipped=evaluate.discover_completed(tmp_path,spec)
+    assert [r["run_id"] for r in selected]==ids[:3]
+    assert skipped==[{"run_id":"run04","status":"running"}]
+    calls=[]
+    def fake_evaluation(shared,runtime_root,job,**kwargs):
+        calls.append(job["run_id"])
+        return {"status":"completed","run_id":job["run_id"]}
+    monkeypatch.setattr(evaluate,"evaluate_one",fake_evaluation)
+    monkeypatch.setattr(torch.cuda,"is_available",lambda:True)
+    report=evaluate.main(["--shared-root",str(tmp_path),"--runtime-root",str(tmp_path),"--spec",str(spec_file)])
+    assert report["models"]==3 and calls==ids[:3] and not report["training_performed"]
+    checkpoints[1].write_bytes(b'changed source')
+    calls.clear()
+    with pytest.raises(ValueError,match="bytes changed"):
+        evaluate.main(["--shared-root",str(tmp_path),"--runtime-root",str(tmp_path),"--spec",str(spec_file)])
+    assert not calls  # All completed sources checked before the first inference.

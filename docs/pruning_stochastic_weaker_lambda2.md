@@ -1,26 +1,33 @@
 # Two weaker initial adaptive lambdas for ResNet50/CIFAR10
 
-## First: explicit frozen test of the completed MobileNet
+## First: frozen tests of ALL completed MobileNets
 
-The same full-run command now FIRST evaluates completed
-`run01_l003_gap6_10_w5` from the combined queue:2,471,657parameters, lambda_init0.03.
-Spec: `configs/evaluation/completed_mobilenet_first.yaml`. Only this completed
-recovery is required; the remaining MobileNet jobs may still be running.
+The full-run command FIRST discovers all completed recoveries in the original
+combined MobileNet cohort, in manifest order. Spec:
+`configs/evaluation/completed_mobilenet_all.yaml`, selection `all_completed`.
+Previously only run01 was selected; now run02/run03 and any further completed
+models are included automatically. Running/partial/not-started rows are printed
+and skipped. At least one completed model is required. All selected checkpoint
+hashes/config paths/receipts are verified before the first inference.
 
-The source stage receipt/fingerprint/checkpoint hash and selected epoch are
-checked. Its validation-selected physical `best.pt` is loaded strictly with the
-pinned d927e43MobileNet implementation in a separate process. All10,000official
-labelled TinyImageNet val images are evaluated with the saved evaluation transform.
-No training, optimizer, BatchNorm calibration or checkpoint selection is performed.
+Each validation-selected physical best.pt is loaded strictly with pinned d927e43
+MobileNet code, then evaluated on all10000official labelled TinyImageNet val
+images using the saved transform. No training, BN calibration or selection.
 Weights and BN buffers are hashed before/after. Accuracy is totalcorrect/10000;
-the previously saved native test value is retained separately for comparison.
+previously saved native test is retained separately. No whole-cohort completion
+requirement prevents testing the finished subset.
 
-Test prints `[mobile-test] ... test=...` and saves
-`outputs/runs/pruning_stochastic_weaker_lambda2_20261206/mobile_test/run01_l003_gap6_10_w5/test_result.json`.
-An identical verified frozen result is reused on repeated invocation. The Mobile
-child exits before ResNet training starts. The NEW training budget stays300epochs.
-`--mobile-test-only` executes only this frozen test; `--skip-mobile-test` retains
-the original ResNet-only behavior. Search-only does not access the MobileNet test.
+Per-model test results: `outputs/runs/pruning_stochastic_weaker_lambda2_20261206/mobile_test/<run_id>/test_result.json`.
+Combined results: the same directory's `mobile_test_summary.json` with the tested
+and skipped row lists. Console prints each `[mobile-test] ... test=...`.
+Verified unchanged evaluations are reused; if evaluator code changed, older
+reports are preserved and inference is repeated. The child exits before ResNet
+training, and NEW training budget stays300epochs.
+
+`--mobile-test-only` executes ALL completed MobileNet tests and no ResNet training.
+`--skip-mobile-test` retains original ResNet-only behavior. Search-only does not
+access the MobileNet test. Source receipts, not incomplete log fragments, define
+which runs have fully completed recovery.
 
 ## Then: the two ResNet models
 

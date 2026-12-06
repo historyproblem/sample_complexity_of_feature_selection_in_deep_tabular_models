@@ -1,0 +1,6 @@
+protocol: completed_mobilenet_tests_v2
+runtime_commit: d927e4355f7eda6e90afb2f8ff54cd26424e1db7
+cohort: outputs/runs/resnet_recovery4_then_mobilenet8_20261206/mobilenet
+selection: all_completed
+data: data/imagenet/tiny-imagenet-200
+output: outputs/runs/pruning_stochastic_weaker_lambda2_20261206/mobile_test

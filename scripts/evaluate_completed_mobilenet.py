@@ -82,20 +82,9 @@ def evaluate_frozen(model, loader, device, *, expected_examples=10000, classes=2
             "ordered_labels_sha256": hashlib.sha256(json.dumps(labels).encode()).hexdigest()}, predictions
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--shared-root", type=Path, required=True)
-    parser.add_argument("--runtime-root", type=Path, required=True)
-    parser.add_argument("--spec", type=Path, required=True)
-    parser.add_argument("--check-only", action="store_true")
-    args = parser.parse_args(argv)
-    shared = args.shared_root.resolve()
-    spec = yaml.safe_load(args.spec.read_text())
-    require(spec["protocol"] == "completed_mobilenet_test_v1", "Invalid mobile test protocol")
-    if not args.check_only:
-        require(torch.cuda.is_available(), "CUDA required; no local CPU/MPS test")
+def evaluate_one(shared, runtime_root, spec, *, check_only=False):
     checkpoint, config_path, result = completed_checkpoint(shared, spec)
-    if args.check_only:
+    if check_only:
         print(f"Completed MobileNet checkpoint verified: {checkpoint}; no inference", flush=True)
         return
     output = shared / spec["output"]
@@ -107,11 +96,17 @@ def main(argv=None):
     report_path = output / "test_result.json"
     if report_path.exists():
         report = json.loads(report_path.read_text())
-        require(report["source"] == identity and report["status"] == "completed", "Saved test belongs to another model")
-        print(f"[mobile-test] {spec['run_id']}: reused frozen test={report['metrics']['accuracy']:.2%}", flush=True)
-        return report
+        require(report["status"] == "completed" and all(report["source"].get(key) == identity[key]
+                for key in ("checkpoint_sha256", "config_sha256", "dataset_metadata_sha256")),
+                "Saved test belongs to another model/dataset")
+        if report["source"].get("evaluator_sha256") == identity["evaluator_sha256"]:
+            print(f"[mobile-test] {spec['run_id']}: reused frozen test={report['metrics']['accuracy']:.2%}", flush=True)
+            return report
+        previous = output / ("test_result_" + report["source"].get("evaluator_sha256", "legacy")[:12] + ".json")
+        if not previous.exists():
+            previous.write_bytes(report_path.read_bytes())
     # Import ONLY the exact MobileNet implementation in a separate process.
-    sys.path.insert(0, str(args.runtime_root.resolve() / "src"))
+    sys.path.insert(0, str(runtime_root.resolve() / "src"))
     from hydra.utils import instantiate
     from torch.utils.data import DataLoader
     from net_complexity.data.dataloaders import ClassicCVDataloaders, TinyImageNetDataset
@@ -152,6 +147,62 @@ def main(argv=None):
           f"validation={result['validation_accuracy']:.2%}; parameters={spec['expected_parameters']:,}; "
           f"previously saved test={result['test_accuracy']:.2%}; results={report_path}", flush=True)
     return report
+
+
+
+def discover_completed(shared, spec):
+    if spec["protocol"] == "completed_mobilenet_test_v1":
+        completed_checkpoint(shared, spec)
+        return [spec], []
+    require(spec["protocol"] == "completed_mobilenet_tests_v2" and spec["selection"] == "all_completed",
+            "Invalid completed MobileNet selection")
+    cohort = shared / spec["cohort"]
+    manifest = json.loads((cohort / "cohort_manifest.json").read_text())
+    selected, skipped = [], []
+    for run in manifest["manifest"]["runs"]:
+        identifier = run["id"]
+        path = cohort / "recoveries" / identifier / "cohort_stage.json"
+        record = json.loads(path.read_text()) if path.exists() else {}
+        if record.get("status") != "completed":
+            skipped.append({"run_id": identifier, "status": record.get("status", "not_started")})
+            continue
+        job = {**spec, "protocol": "completed_mobilenet_test_v1", "run_id": identifier,
+               "expected_parameters": record["result"]["physical_parameters"],
+               "output": str(Path(spec["output"]) / identifier)}
+        completed_checkpoint(shared, job)  # Verify ALL selected sources before any inference.
+        selected.append(job)
+    require(bool(selected), "No completed MobileNet recoveries found; no test or ResNet training started")
+    return selected, skipped
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--shared-root", type=Path, required=True)
+    parser.add_argument("--runtime-root", type=Path, required=True)
+    parser.add_argument("--spec", type=Path, required=True)
+    parser.add_argument("--check-only", action="store_true")
+    args = parser.parse_args(argv)
+    shared = args.shared_root.resolve()
+    spec = yaml.safe_load(args.spec.read_text())
+    if not args.check_only:
+        require(torch.cuda.is_available(), "CUDA required; no local CPU/MPS test")
+    selected, skipped = discover_completed(shared, spec)
+    print("[mobile-test] completed models: " + ", ".join(job["run_id"] for job in selected), flush=True)
+    for row in skipped:
+        print(f"[mobile-test] skip {row['run_id']}: {row['status']}", flush=True)
+    reports = [evaluate_one(shared, args.runtime_root, job, check_only=args.check_only) for job in selected]
+    if args.check_only:
+        return {"status": "checkpoint_checked", "models": len(selected), "skipped": skipped}
+    summary = {"status": "completed", "selection": "all_completed_at_start", "models": len(selected),
+               "training_performed": False, "bn_recalibration": False, "skipped": skipped, "runs": reports}
+    output = shared / spec["output"]
+    output.mkdir(parents=True, exist_ok=True)
+    path = output / "mobile_test_summary.json"
+    temporary = path.with_suffix(f".{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(summary, indent=2) + "\n")
+    temporary.replace(path)
+    print(f"[mobile-test] completed {len(selected)} model tests; summary={path}", flush=True)
+    return summary
 
 
 if __name__ == "__main__":

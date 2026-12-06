@@ -14,7 +14,7 @@ import run_stochastic_st_full4 as launcher
 from run_stochastic_st_followup import ROOT, load_study
 
 DEFAULT_CONFIG = ROOT / "configs/experiment/pruning_v3/stochastic_st_weaker_lambda2.yaml"
-MOBILE_TEST_CONFIG = ROOT / "configs/evaluation/completed_mobilenet_first.yaml"
+MOBILE_TEST_CONFIG = ROOT / "configs/evaluation/completed_mobilenet_all.yaml"
 
 
 def mobile_test_step(shared, *, check_only=False):
@@ -37,7 +37,7 @@ def mobile_test_step(shared, *, check_only=False):
         command.append("--check-only")
     run_child(command, cwd=shared)
     return {"status": "checkpoint_checked" if check_only else "completed",
-            "result": str(shared / spec["output"] / "test_result.json")}
+            "result": str(shared / spec["output"] / "mobile_test_summary.json")}
 
 
 def main(argv=None):
@@ -52,7 +52,7 @@ def main(argv=None):
     if has("--help") or has("-h"):
         return launcher.main(remaining, default_config=DEFAULT_CONFIG, default_stage="run")
     mobile = yaml.safe_load(MOBILE_TEST_CONFIG.read_text())
-    mobile_plan = {"run_id": mobile["run_id"], "physical_parameters": mobile["expected_parameters"],
+    mobile_plan = {"selection": mobile["selection"], "cohort": mobile["cohort"],
                    "training_epochs": 0, "bn_recalibration": False, "dataset": "TinyImageNet200_official_val_10000"}
     if args.mobile_test_only:
         if has("--dry-run"):
