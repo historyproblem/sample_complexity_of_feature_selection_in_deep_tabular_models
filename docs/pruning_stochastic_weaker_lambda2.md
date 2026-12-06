@@ -1,5 +1,29 @@
 # Two weaker initial adaptive lambdas for ResNet50/CIFAR10
 
+## First: explicit frozen test of the completed MobileNet
+
+The same full-run command now FIRST evaluates completed
+`run01_l003_gap6_10_w5` from the combined queue:2,471,657parameters, lambda_init0.03.
+Spec: `configs/evaluation/completed_mobilenet_first.yaml`. Only this completed
+recovery is required; the remaining MobileNet jobs may still be running.
+
+The source stage receipt/fingerprint/checkpoint hash and selected epoch are
+checked. Its validation-selected physical `best.pt` is loaded strictly with the
+pinned d927e43MobileNet implementation in a separate process. All10,000official
+labelled TinyImageNet val images are evaluated with the saved evaluation transform.
+No training, optimizer, BatchNorm calibration or checkpoint selection is performed.
+Weights and BN buffers are hashed before/after. Accuracy is totalcorrect/10000;
+the previously saved native test value is retained separately for comparison.
+
+Test prints `[mobile-test] ... test=...` and saves
+`outputs/runs/pruning_stochastic_weaker_lambda2_20261206/mobile_test/run01_l003_gap6_10_w5/test_result.json`.
+An identical verified frozen result is reused on repeated invocation. The Mobile
+child exits before ResNet training starts. The NEW training budget stays300epochs.
+`--mobile-test-only` executes only this frozen test; `--skip-mobile-test` retains
+the original ResNet-only behavior. Search-only does not access the MobileNet test.
+
+## Then: the two ResNet models
+
 User clarification: weaker initialization means INITIAL LAMBDA, not gate logits.
 Run two NEW full `search60 -> inherited recovery90 -> official test` models:
 
