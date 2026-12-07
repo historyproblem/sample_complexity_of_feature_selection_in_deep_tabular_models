@@ -14,4 +14,4 @@ ipykernel
 plotly
 nbformat
 optuna
-torch-pruning
+torch-pruning==1.6.1

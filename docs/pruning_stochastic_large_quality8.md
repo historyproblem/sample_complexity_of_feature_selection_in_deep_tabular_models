@@ -108,6 +108,10 @@ for later use. No old lost ResNet recovery checkpoint is assumed to exist.
     --archive "$PWD/data/mobilenet_baseline_partial.tar.gz" \
     --output-dir "$PWD/outputs/baselines/mobilenet_validation_reference"
 
+  .venv/bin/python -u "$restore_tree/scripts/preflight_restored_server.py" \
+    --shared-root "$PWD" --output "$restore_output" \
+    --reference-archive "$PWD/data/epoch_split_dense_reference_seed42_fresh_upload.tar.gz"
+
   nohup .venv/bin/python -u "$restore_tree/scripts/run_stochastic_st_night_target4.py" \
     --config "$restore_tree/configs/experiment/pruning_v3/large_quality8_candidates.yaml" \
     --reference-archive "$PWD/data/epoch_split_dense_reference_seed42_fresh_upload.tar.gz" \
@@ -129,3 +133,28 @@ output with a new deadline to continue, or omit --deadline-unix. Scientific
 identity pins do not depend on the operational deadline. A completed search is
 still charged60epochs toward its150epoch path when its90epoch recovery runs later.
 All thresholds, lambda init/auto, model settings and the8candidate grid are unchanged.
+
+
+## Before leaving the server unattended
+
+The fresh-server command now runs a foreground preflight BEFORE nohup, under
+set-e. Only `PREFLIGHT_OK` allows the overnight queue to start. Any failed pip
+check/import, incompatible CUDA wheel, missing/corrupt baseline/data or failed
+probe stops the shell before training. Details are saved in the queue root's
+preflight_report.json, including dependency versions, CUDA model and check status.
+
+Checks: pip metadata consistency and runtime imports (including deferred recovery
+and test modules); pinned torch2.6.0+cu126/torchvision0.21.0+cu126/torch-pruning1.6.1;
+CUDA torchvision NMS; complete TinyImageNet and MobileNet reference metadata;
+all8ResNet resolved configs/immutable reference/init; actual CIFAR45000/5000split
+hash/transforms and official10000test files; loading the zero-epoch initializer;
+full configured-batch synthetic CUDA forward/backward plus optimizer/scheduler
+construction WITHOUT optimizer.step; nontrivial32-boundary structural surgery
+and predictor equivalence; checkpoint roundtrip; synthetic2-example evaluation,
+NPZ serialization and comparison writer. All probe models/weights/metrics are
+disposable. No actual test images are scored and no experiment weights are changed.
+
+These checks must run on the user's CUDA server. Locally only control/fixture
+checks are executed; they cannot certify a server that has not run the preflight.
+Future server failure, resource exhaustion or shape-specific issues are not
+eliminated by a startup probe. Existing soft deadline and scientific grid remain.
