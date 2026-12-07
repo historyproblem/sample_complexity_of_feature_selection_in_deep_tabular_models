@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 from omegaconf import OmegaConf
 import yaml
@@ -107,13 +108,17 @@ def review_existing_search(source,config,manifest,row,reviewer):
     return reviewer(source,config,manifest,row,from_old_queue=False)
 
 
-def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None,check_recovery=None):
+def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None,check_recovery=None,
+            deadline_unix=None,search_reserve_seconds=5760,recovery_reserve_seconds=6840,clock=None):
     from net_complexity.training.one_shot_pruning import run_one_shot_pruning
     from stochastic_pruning_test import DeploymentTests
     trainer=trainer or run_one_shot_pruning
     reviewer=reviewer or queue.review_source
     tester_class=tester_class or DeploymentTests
     check_recovery=check_recovery or queue.check_completed
+    clock=clock or time.time
+    queue.require(deadline_unix is None or float("-inf") < deadline_unix < float("inf"), "Deadline must be finite")
+    queue.require(search_reserve_seconds>0 and recovery_reserve_seconds>0,"Stage reserves must be positive")
     output.mkdir(parents=True,exist_ok=True)
     configs={row["id"]:configured(manifest,row,dense) for row in manifest["candidates"]}
     identity={"manifest":manifest,"code_sha256":{name:queue.digest(ROOT/name) for name in (
@@ -135,12 +140,31 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
     state={"status":"running","target_completed_models":4,"completed_models":[],"searches_completed":0,
            "parameter_window":manifest["parameter_window"],"test_based_acceptance":False,
            "candidates":[{**row,"soft_drop":soft_drop(manifest,row),"status":"not_attempted"} for row in manifest["candidates"]]}
+    state["operational_time_budget"]={"deadline_unix":deadline_unix,
+        "search_reserve_seconds":search_reserve_seconds,"recovery_and_test_reserve_seconds":recovery_reserve_seconds,
+        "hard_kill_enabled":False}
     persist(output,state)
+    deferred=False
+
+    def may_start(phase,record):
+        nonlocal deferred
+        reserve=search_reserve_seconds if phase=="search" else recovery_reserve_seconds
+        remaining=deadline_unix-clock() if deadline_unix is not None else float("inf")
+        if remaining>=reserve:return True
+        deferred=True
+        record["status"]="deferred_"+phase+"_time_budget"
+        state["deferred_stage"]={"id":record["id"],"phase":phase,"remaining_seconds":remaining,"reserved_seconds":reserve}
+        persist(output,state)
+        print(f"[night] time budget: retain {record['id']} before {phase}; "
+              f"remaining={remaining/3600:.2f}h, reserve={reserve/3600:.2f}h; no stage interrupted",flush=True)
+        return False
+
     try:
         for row,record in zip(manifest["candidates"],state["candidates"]):
             if len(state["completed_models"])>=manifest["target_completed_models"]:break
             identifier=row["id"];cfg=configs[identifier]
             source=output/identifier/"internal/search";recovery=output/identifier/"internal/recovery"
+            if not source.exists() and not may_start("search",record):break
             record["status"]="searching";persist(output,state)
             print(f"[night] {identifier}: lambda_init={row['lambda_init']}, gate_init={row['gate_init']}, "
                   f"soft={soft_drop(manifest,row)}, hard={row['hard_drop']}; {'reuse completed search' if source.exists() else 'search60'}",flush=True)
@@ -157,6 +181,7 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
                     print(f"[night] {identifier}: SKIP {review['physical_parameters']:,}parameters; "
                           "search checkpoint retained, no recovery/test",flush=True)
                     continue
+                if not recovery.exists() and not may_start("recovery",record):break
                 record["status"]="recovering";persist(output,state)
                 tester=tester_class(output/"evaluations"/identifier,[identifier],"cuda:0",branches=("inherited",))
                 if recovery.exists():
@@ -173,7 +198,8 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
                 state["completed_models"].append(identifier);persist(output,state)
                 print(f"[night] complete{len(state['completed_models'])}/4: {identifier}, "
                       f"P={review['physical_parameters']:,},test={record['test_accuracy']:.2%}",flush=True)
-        state["status"]="target_completed" if len(state["completed_models"])==4 else "exhausted_candidates"
+        state["status"]=("target_completed" if len(state["completed_models"])==4 else
+                         "time_budget_reached" if deferred else "exhausted_candidates")
         state["training_epochs_attributed"]=60*state["searches_completed"]+90*len(state["completed_models"])
         persist(output,state)
         print(f"[night] {state['status']}: {len(state['completed_models'])}/4fullmodels, "
@@ -190,6 +216,9 @@ def main(argv=None):
     parser.add_argument("--config",type=Path,default=DEFAULT)
     parser.add_argument("--shared-root",type=Path,default=Path.cwd())
     parser.add_argument("--output",type=Path)
+    parser.add_argument("--reference-archive",type=Path,help="Existing immutable ResNet reference archive")
+    parser.add_argument("--deadline-unix",type=float,
+                        help="Soft wall-clock deadline: admit whole stages only; never kill active training")
     parser.add_argument("--dry-run",action="store_true")
     parser.add_argument("--inspect",action="store_true")
     args=parser.parse_args(argv);m=load_manifest(args.config)
@@ -209,7 +238,7 @@ def main(argv=None):
                 shared/"outputs/runs/epoch_split_dense_reference_seed42_fresh"]
     dense=next((p for p in candidates if fresh.matching_reference(p,m)),candidates[0])
     reference_args=argparse.Namespace(output=output/"reference_cache",dense_source=dense,
-                                     reference_archive=shared/fresh.REFERENCE_ARCHIVE)
+                                     reference_archive=(args.reference_archive or shared/fresh.REFERENCE_ARCHIVE).resolve())
     fresh.prepare_reference(study,reference_args)
     configs=[configured(m,row,reference_args.dense_source) for row in m["candidates"]]
     for cfg in configs:
@@ -220,7 +249,7 @@ def main(argv=None):
         print(f"All{len(configs)}recipes and immutable inputs verified; no training",flush=True);return
     output.mkdir(parents=True,exist_ok=True)
     with queue.queue_lock(output),progress_style(heartbeat_seconds=120,detailed_epochs=False):
-        return execute(m,output,reference_args.dense_source)
+        return execute(m,output,reference_args.dense_source,deadline_unix=args.deadline_unix)
 
 
 if __name__=="__main__":

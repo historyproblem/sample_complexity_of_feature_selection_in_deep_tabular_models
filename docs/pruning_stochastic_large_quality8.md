@@ -77,3 +77,55 @@ For preview add `--dry-run`; it requires no GPU/data and creates no output.
 For source/input preflight only add `--inspect` (CUDA server). To reuse completed
 results, use the same output and the same pinned source worktree instead of
 creating another timestamp. Do not edit code/configs of an active queue.
+
+## Fresh server, archives under data/, about ten hours available
+
+Use this after uploading the exact eight TinyImageNet zip parts and both baseline
+archives to `data/`. The command installs the standard requirements BEFORE the
+launcher, joins/extracts TinyImageNet, and imports the existing MobileNet metadata
+without training. The ResNet launcher restores its original reference/zero-epoch
+initializer directly from `data/epoch_split_dense_reference_seed42_fresh_upload.tar.gz`.
+CIFAR10 downloads automatically on the first loader construction. This launch
+trains only the last approved ResNet8 grid; MobileNet data/reference are prepared
+for later use. No old lost ResNet recovery checkpoint is assumed to exist.
+
+```sh
+(
+  set -e
+  export OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8
+  restore_stamp=$(date +%Y%m%d_%H%M%S)
+  restore_tree="outputs/pro_model_review/restored_quality8_${restore_stamp}"
+  restore_log="pruning_restored_quality8_${restore_stamp}.log"
+  restore_output="outputs/runs/pruning_stochastic_large_quality8_${restore_stamp}"
+  restore_deadline=$(( $(date +%s) + 34200 ))
+
+  git fetch origin
+  git worktree add --detach "$restore_tree" origin/feature/resnet50-night-target4
+  if [ ! -x .venv/bin/python ]; then python3 -m venv .venv; fi
+  .venv/bin/python -m pip install -r "$restore_tree/requirements.txt"
+  .venv/bin/python "$restore_tree/scripts/prepare_uploaded_tinyimagenet.py" --data-dir "$PWD/data"
+  .venv/bin/python "$restore_tree/scripts/prepare_mobilenet_reference.py" \
+    --archive "$PWD/data/mobilenet_baseline_partial.tar.gz" \
+    --output-dir "$PWD/outputs/baselines/mobilenet_validation_reference"
+
+  nohup .venv/bin/python -u "$restore_tree/scripts/run_stochastic_st_night_target4.py" \
+    --config "$restore_tree/configs/experiment/pruning_v3/large_quality8_candidates.yaml" \
+    --reference-archive "$PWD/data/epoch_split_dense_reference_seed42_fresh_upload.tar.gz" \
+    --shared-root "$PWD" --output "$restore_output" --deadline-unix "$restore_deadline" \
+    > "$restore_log" 2>&1 < /dev/null &
+  tail -f "$restore_log"
+)
+```
+
+The 9.5hour SOFT deadline starts before installation/preparation. Before a NEW
+search the queue requires at least1.6hours remaining; before a NEW recovery+test,
+at least1.9hours. These are conservative admission estimates from previous logs,
+not a hard runtime guarantee on a new server. Active stages always finish: there
+is NO timeout/kill/mid-epoch interruption. Slow hardware may overrun the deadline.
+At a stage boundary the queue reports `time_budget_reached`, retaining completed
+selected search weights and deployments. An accepted search may wait for recovery
+on the next launch; do not restart that search. Use the same source worktree and
+output with a new deadline to continue, or omit --deadline-unix. Scientific
+identity pins do not depend on the operational deadline. A completed search is
+still charged60epochs toward its150epoch path when its90epoch recovery runs later.
+All thresholds, lambda init/auto, model settings and the8candidate grid are unchanged.
