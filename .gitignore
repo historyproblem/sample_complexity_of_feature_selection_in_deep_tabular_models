@@ -142,3 +142,4 @@ outputs
 /paper/data
 ablation_data/
 paper/ablation_beta
+paper/standalone
