@@ -1,0 +1,53 @@
+\subsection{Channel Pruning Analysis}
+\label{sec:channel-pruning-analysis}
+
+\paragraph{Evolution across pruning cycles.}
+Figure~\ref{fig:iterative-channel-dynamics} follows physical channel
+removal in the ten-cycle MobileNetV2/TinyImageNet-200 benchmark run.
+Each cycle uses 30 search and 45 recovery epochs, threshold 0.95 and
+parameter-removal cap 0.10 and $\beta=0$. The same run supplies the
+iterative benchmark series in Table~\ref{tab:mbv2-tin-all}.
+The plotted widths are reconstructed from the recovery configurations'
+actual disabled-channel masks. Each search mask is checked against the
+preceding recovery mask, and the final mask against the saved cycle summary.
+Thus the plot shows cumulative structural selection, rather than the
+fraction of sampled gates that happen to be open.
+
+The model starts with 7,896 gated channels in 26 groups and retains
+6,864 after the first cycle, 4,595 after the fifth and 4,098 after the
+tenth. Of the 3,798 channels removed overall, 86.9\% are removed in the
+first five cycles. Additional removals fall from 1,032 in cycle 1 to
+187 in cycle 6 and 48 in cycle 10. Selection becomes less aggressive
+but does not converge to zero removals within the recorded horizon.
+These are channel counts, not percentages of model parameters.
+
+Hidden and output groups develop different profiles. After ten cycles,
+52.1\% of hidden channels and 49.7\% of output channels remain.
+The group-level heatmap shows which widths narrow early and which retain
+capacity over later cycles; cumulative masking makes each row
+nonincreasing. The distinction between gate types matters: a hidden gate
+couples expansion, depthwise and projection-input channels, whereas an
+output gate controls the projection output of an identity residual branch
+without changing shortcut width.
+
+Recovery test accuracy changes from 71.24\% after cycle 1
+to 65.80\% after cycle 10, with small nonmonotonic changes near the end.
+The architecture therefore becomes progressively narrower without
+preserving a fixed accuracy tolerance after recovery. The trajectory is
+exploratory and does not isolate cycle count from cumulative compression
+or training cost. Per-cycle counts and test results are listed in
+Table~\ref{tab:iterative-channel-dynamics}.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/iterative_channel_dynamics.pdf}
+\caption{Channel dynamics in the ten-cycle MobileNetV2 benchmark run
+with $\beta=0$. (a) Retained fractions relative to each group's original
+width; cycle 0 is the dense architecture. F denotes the torchvision
+feature index. (b) Channel-weighted retention aggregated separately over
+hidden and output groups. (c) Additional physical channel removals per
+cycle. All panels use structural masks; the stem and classifier are omitted.}
+\label{fig:iterative-channel-dynamics}
+\Description{Cumulative retention across 26 gate groups and ten pruning
+cycles, together with hidden/output retention curves and new-removal counts.}
+\end{figure*}

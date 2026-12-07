@@ -2,19 +2,20 @@
 % ../data/manuscript_comparators.csv; new trajectories: ../data/graphics_results.csv.
 \begin{figure*}[t]
   \centering
-  \includegraphics[width=\textwidth]{figures/resnet50_cifar10_selected.pdf}
+  \includegraphics[width=\textwidth]{figures/resnet50_cifar10_channel_only.pdf}
  \caption{ResNet-50 on CIFAR-10. Accuracy--size trade-off for
   one-shot and iterative pruning, structural-pruning comparators
   and dynamic baselines. Ours uses sampled straight-through gates
-  during search and inherits surviving weights for gate-free recovery.
+  during search and inherits surviving weights for
+  gate-free recovery; historical iterative runs restart their weights.
   Fixed networks use physical parameter counts. Dynamic methods retain
   the full backbone; active counts are validation means for AIG and
   expectations for Stochastic Depth. Historical training protocols differ.}
   \label{fig:resnet-cifar-tradeoff}
 
 \Description{Test accuracy versus physical or active parameter count
-  for our one-shot method, our historical iterative channel and block
-  pruning methods, DepGraph, AutoPruner, ConvNet-AIG, Stochastic Depth
+  for our one-shot method, our historical iterative channel
+  pruning method, DepGraph, AutoPruner, ConvNet-AIG, Stochastic Depth
   and the dense baseline.}
 \end{figure*}
 
@@ -49,14 +50,6 @@ model. The $\tau=0.1$ series ends at 91.4\% with 5.787M
 parameters. The budget-only series $\rho=0.05$ retains 15.475M parameters with
 93.2\% accuracy at the end. Complete trajectories are given in
 Table~\ref{tab:resnet-notebook-trajectories}.
-
-\paragraph{Block pruning.}
-\colorbox{red!100}{red}
-\text{TODO: do we need it, mb remove?}
-Four historical block-pruning models in Figure~\ref{fig:additional-pruning-trajectories}(b) span 15.266--18.974M parameters and 92.80--93.27\%
-reported accuracy. Their final and preceding recovery models
-have the same parameter count but different accuracies;
-they are separate checkpoints, not seed repetitions.
 
 % Existing rows retain their previously reported precision and accuracy changes.
 \input{generated/resnet_iterative_final_rows}

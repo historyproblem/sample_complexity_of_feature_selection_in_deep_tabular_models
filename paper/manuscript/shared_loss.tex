@@ -9,13 +9,14 @@ Deterministic ST is an alternative training mode, described below.
 
 \subsection{Loss Components and Normalization}
 
-For gate group $j$, let $\mathcal C_j$ contain the channels not permanently
-disabled before the current search phase, and let $C_j=|\mathcal C_j|$.
-Each group retains at least one channel, so $C_j>0$. The number of gate
+Here $l$ indexes gate groups; a block may contain multiple groups.
+For gate group $l$, let $\mathcal C_l$ contain the channels not permanently
+disabled before the current search phase, and let $C_l=|\mathcal C_l|$.
+Each group retains at least one channel, so $C_l>0$. The number of gate
 groups is $M$, and opening probabilities are
-$r_{j,c}=\sigma(a_{j,c})$ for learnable logits $a_{j,c}$.
+$r_{l,c}=\sigma(a_{l,c})$ for learnable logits $a_{l,c}$.
 A channel whose current sampled mask is zero still belongs to
-$\mathcal C_j$; only permanent removal excludes it from the denominator.
+$\mathcal C_l$; only permanent removal excludes it from the denominator.
 
 For a minibatch $\mathcal B$, the classification term is
 \begin{equation}
@@ -28,10 +29,10 @@ The sparsity and entropy terms use the same mean-of-group-means
 normalization:
 \begin{equation}
 \begin{aligned}
-S(r)&=\frac1M\sum_{j=1}^{M}\frac1{C_j}
-\sum_{c\in\mathcal C_j}r_{j,c},\\
-\overline H(r)&=\frac1M\sum_{j=1}^{M}\frac1{C_j}
-\sum_{c\in\mathcal C_j}H(r_{j,c}),
+S(r)&=\frac1M\sum_{l=1}^{M}\frac1{C_l}
+\sum_{c\in\mathcal C_l}r_{l,c},\\
+\overline H(r)&=\frac1M\sum_{l=1}^{M}\frac1{C_l}
+\sum_{c\in\mathcal C_l}H(r_{l,c}),
 \end{aligned}
 \label{eq:shared-gate-regularizers}
 \end{equation}
@@ -42,8 +43,8 @@ zero and one. The search objective at epoch $t$ is
 \label{eq:shared-search-loss}
 \end{equation}
 Regularizers are computed from opening probabilities, not from sampled
-binary masks. Each group has equal weight; each channel in group $j$
-has sparsity coefficient $\lambda_t/(MC_j)$. Thus $S$ measures normalized
+binary masks. Each group has equal weight; each channel in group $l$
+has sparsity coefficient $\lambda_t/(MC_l)$. Thus $S$ measures normalized
 opening activity rather than physical parameters or FLOPs.
 Within a search phase the permanently disabled set is fixed. Across
 pruning cycles, group sizes decrease as additional channels are removed;
@@ -71,7 +72,7 @@ channels survive.
 The sparse-prior derivation in the Methodology uses unnormalized sums.
 For $\beta>0$ and fixed $\lambda_t$, the normalized regularizer here
 corresponds instead to a weighted sum of per-gate Bernoulli KL terms,
-with weights $1/(MC_j)$ and prior opening probability
+with weights $1/(MC_l)$ and prior opening probability
 $\pi_t=\sigma(-\lambda_t/\beta)$, up to a gate-independent constant.
 It is not the unweighted joint KL. This parameterization of the prior
 does not apply at $\beta=0$; adaptive $\lambda_t$ changes the prior over
@@ -83,12 +84,12 @@ For sampled ST, independently draw
 $\epsilon_0,\epsilon_1\sim\operatorname{Gumbel}(0,1)$ and define
 \begin{equation}
 \begin{aligned}
-u&=a_{j,c}+\epsilon_1-\epsilon_0,\\
+u&=a_{l,c}+\epsilon_1-\epsilon_0,\\
 g^{\rm hard}&=\mathbf1[u>0],\qquad \widetilde g=\sigma(u/T),\\
 g^{\rm ST}&=\operatorname{stopgrad}(g^{\rm hard}-\widetilde g)+\widetilde g.
 \end{aligned}
 \end{equation}
-The forward mask is Bernoulli with opening probability $r_{j,c}$.
+The forward mask is Bernoulli with opening probability $r_{l,c}$.
 The temperature $T>0$ changes the smooth backward surrogate; it does
 not change this hard sampling probability. Sampled classification loss
 estimates the expected loss over masks, while ST supplies biased
@@ -96,8 +97,8 @@ gradients. Initial probability $r_0$ sets the starting logits and hence
 the initial mask distribution; it does not add a regularizer.
 
 An alternative deterministic ST mode uses a hard score threshold $q$,
-for example $g^{\rm hard}=\mathbf1[r_{j,c}>q]$, with surrogate
-$g^{\rm ST}=\operatorname{stopgrad}(g^{\rm hard}-r_{j,c})+r_{j,c}$.
+for example $g^{\rm hard}=\mathbf1[r_{l,c}>q]$, with surrogate
+$g^{\rm ST}=\operatorname{stopgrad}(g^{\rm hard}-r_{l,c})+r_{l,c}$.
 It removes sampling noise from the forward mask and evaluates the
 classification loss on that mask. The algebraic objective remains the
 same, but this classification term is not a Monte Carlo estimate of

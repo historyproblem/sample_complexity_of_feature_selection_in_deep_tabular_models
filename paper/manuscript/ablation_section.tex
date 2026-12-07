@@ -60,6 +60,36 @@ a redistribution of opening scores
 In the examined runs, positive $\beta$ values yield a smaller fraction
 of retained output channels than $\beta=0$.
 
+Figure~\ref{fig:beta-group-profiles} complements the score distributions
+with the actual channel allocations for all four tested coefficients,
+$\beta\in\{0,0.5,1,2\}$. All settings use one cycle with the same
+threshold 0.99 and parameter-removal cap 0.30. Retained counts include
+the budget and minimum-width constraints, so they cannot be recovered
+by thresholding opening scores at 0.5 alone. Gray segments show removed
+channels; the adjacent matrix reports retained fractions for groups
+with different original widths.
+
+The pooled hidden-channel retention changes from 67.6\% at $\beta=0$
+to 62.7\% at $\beta=2$. Output-channel retention is more variable:
+65.7\%, 37.5\%, 43.4\% and 51.0\% for the four coefficients,
+respectively. This aggregate difference is not a uniform rule for every
+group. F16 output retains 24.4\% at $\beta=0$ but 86.3\% at $\beta=2$,
+whereas F15 output remains close to its original width across the sweep.
+The intermediate output groups F05, F06, F08 and F09 are strongly
+reduced in the positive-coefficient runs relative to $\beta=0$.
+These local differences explain why a pooled score distribution alone
+does not describe the selected architecture.
+
+Hidden and output refer to gates within blocks. Hidden gates control
+the coupled expansion/depthwise/projection-input width; output gates
+control the projection output before identity addition. Their original
+widths and parameter-removal costs differ. Increasing $\beta$ changes
+the scores presented to the same selection rule and redistributes
+capacity across these groups, without a monotonic output-retention trend.
+The four one-run settings provide a descriptive sensitivity analysis,
+not an exhaustive search over $\beta$ or a measurement of causal channel
+importance.
+
 \begin{figure}[t]
 \centering
 \includegraphics[width=\linewidth]{figures/beta_opening_scores.pdf}
@@ -67,3 +97,18 @@ of retained output channels than $\beta=0$.
   pruning on TinyImageNet-200 with different entropy coefficients.}
 \label{fig:beta-channel-ablation}
 \end{figure}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/beta_group_profiles.pdf}
+\caption{Physical channel allocation across the four tested entropy
+coefficients in one-cycle MobileNetV2 pruning. (a) For each group, the
+four colored bars are retained widths; gray completes each bar to its
+original width. (b) Retained percentages for the same groups and
+coefficients. F denotes the torchvision feature index. Hidden and output
+groups are shown separately; the stem and classifier are omitted.
+Counts come from actual recovery masks, with one run per coefficient.}
+\label{fig:beta-group-profiles}
+\Description{Original and retained widths for 26 gate groups at beta zero,
+one half, one and two, with an annotated percentage matrix for comparison.}
+\end{figure*}

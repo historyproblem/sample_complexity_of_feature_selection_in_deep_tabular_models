@@ -531,10 +531,23 @@ Architecture-specific implementations are described in
 Appendices~\ref{app:implementation-mobilenetv2} and
 \ref{app:implementation-resnet50}.
 
-The architecture-specific implementations are described in
-Appendices~\ref{app:implementation-mobilenetv2} and
-\ref{app:implementation-resnet50}; method hyperparameters are listed in
-Table~\ref{tab:method-hyperparameters}.
+
+
+\paragraph*{Search and selection.}
+Search learns channel-opening scores while the validation-gap controller
+adjusts sparsity pressure. The one-shot ResNet procedure selects a
+validation-feasible search checkpoint; iterative pruning and one-pass
+MobileNetV2 use the last search checkpoint and select channels by
+threshold and parameter budget. These are selection policies of the
+same method, rather than architecture-specific loss functions.
+
+\paragraph*{Recovery initialization.}
+The one-shot ResNet procedure inherits the selected search weights.
+The historical iterative runs instead restart each phase: MobileNetV2
+reloads surviving ImageNet slices, and ResNet starts from random weights.
+Table~\ref{tab:pruning-schedules} records the initialization and budgets
+for each reported protocol. The following paragraphs explain inheritance
+and BN recalibration for the one-shot ResNet configuration.
 
 \paragraph*{Weight inheritance.}
 In one-shot ResNet-50, we fix the channel mask at the selected search
@@ -718,6 +731,8 @@ for either procedure.
 
 \section{TODO}
 \text{TODO: add part 3.1: analysis of method (Kirill)}
+
+\input{channel_pruning_analysis}
 
 \text{TODO: add part 3.2: adaptive lambda effect (Grigorii)}
 \subsection{Effect of Adaptive Sparsity Scheduling}
@@ -933,18 +948,18 @@ group averages are weighted equally:
 S(\mathbf r)
 =
 \frac{1}{M}
-\sum_{j=1}^{M}
-\frac{1}{C_j}
-\sum_{c\in\mathcal C_j}r_{j,c},
+\sum_{l=1}^{M}
+\frac{1}{C_l}
+\sum_{c\in\mathcal C_l}r_{l,c},
 \end{equation}
 where $M$ is the number of gate groups,
-$\mathcal C_j$ is the set of eligible channels
-in group $j$, and $C_j=|\mathcal C_j|$.
+$\mathcal C_l$ is the set of eligible channels
+in group $l$, and $C_l=|\mathcal C_l|$.
 
 This corresponds to the channel weights
 \begin{equation}
-w_{j,c}=\frac{1}{MC_j},
-\qquad c\in\mathcal C_j.
+w_{l,c}=\frac{1}{MC_l},
+\qquad c\in\mathcal C_l.
 \end{equation}
 
 The normalization gives each gate group equal
@@ -1031,11 +1046,11 @@ is selected using validation accuracy.
 \paragraph{Iterative MobileNetV2.}
 Each cycle trains gates, updates a cumulative set of pruned
 channels, and recovers a compact model. In the reported setting,
-gate-group sizes $C_j$ in Eq.~\eqref{eq:shared-gate-regularizers}
+gate-group sizes $C_l$ in Eq.~\eqref{eq:shared-gate-regularizers}
 count channels not yet permanently removed. The controller
 compares its recent gated-model accuracy with a dense reference
 using a different gap estimator and an adaptive log-step.
-After search, eligible channels with $r_{j,c}<0.95$ are
+After search, eligible channels with $r_{l,c}<0.95$ are
 ranked by ascending probability. Channels are removed subject
 to a cumulative within-cycle budget of 10\% of the full gated
 model's parameters, and at least one channel is retained per
@@ -1046,10 +1061,11 @@ are reported in the experimental setup.
 
 \paragraph{Normalization.}
 The theoretical weights $w_{l,c}$ in
-Eq.~\eqref{eq:pruning-objective} equal $1/(MC_j)$ for a
-channel in group $j$. Within one-shot ResNet-50 search,
-$C_j$ is the original width; for iterative MobileNetV2,
-$C_j$ is the width remaining after previous pruning cycles.
+Eq.~\eqref{eq:pruning-objective} equal $1/(MC_l)$ for a
+channel in group $l$, where $C_l$ counts channels not permanently
+removed before the current search phase. In a single search without
+previous removals this equals the original width; iterative search
+recomputes the denominator after each structural selection.
 Thus $\lambda$ values should be interpreted together with
 the specified normalization, and cannot be compared directly
 across different normalization conventions.
@@ -1092,6 +1108,40 @@ across different normalization conventions.
 \input{shared_loss}
 
 \section{Additional Experiments}
+\subsection{Historical Block-Pruning Results}
+\label{app:block-pruning}
+
+The main results focus on channel pruning. We did not retain block-only
+pruning as the primary configuration because whole-block decisions restrict
+the fraction of the network that the method can remove. Selection is limited
+to the eligible blocks and must preserve valid shortcut connectivity;
+channels inside a retained block cannot be reduced independently. This
+coarse search space leaves parts of the model outside the removable set
+and does not expose the method's ability to allocate widths within blocks.
+Channel pruning provides finer control over those widths. The historical
+block experiments are therefore retained as supplementary results, rather
+than used to characterize the full compression range of channel pruning.
+This design motivation is not a matched-budget proof of superiority.
+
+Figure~\ref{fig:additional-pruning-trajectories}
+retains the historical block-pruning trajectory alongside the supplementary
+channel trajectories. Four block-pruning models span 15.266--18.974M
+parameters and 92.80--93.27\% reported accuracy. The final and preceding
+recovery models have the same size but different checkpoints; they are
+not independent repetitions. Numerical results are retained in
+Table~\ref{tab:resnet-notebook-trajectories}.
+\input{notebook_results}
+
+\subsection{Detailed Iterative Channel Dynamics}
+\label{app:iterative-channel-dynamics}
+
+Table~\ref{tab:iterative-channel-dynamics} records the masks and recovery
+results used in Figure~\ref{fig:iterative-channel-dynamics}. The source is
+the ten-cycle MobileNetV2 benchmark run with $\beta=0$, also reported
+in Table~\ref{tab:mbv2-tin-all}. Group-level masks and retained widths
+are exported separately for reproducibility.
+\input{generated/iterative_channel_dynamics_table}
+
 \subsection{Detailed Results}
 
 Table~\ref{tab:mbv2-tin-full} retains all MobileNetV2 settings and
@@ -1190,6 +1240,7 @@ $\times2.0$ & 1.212 & 48.9 & 48.7 & -22.9 \\
 Table~\ref{tab:method-hyperparameters} summarizes the available
 method-specific settings. In this table, $\dagger$ marks the remaining
 config defaults that require verification against the reported runs.
+\input{pruning_schedules}
 \input{method_hyperparameters_template}
 \input{method_hyperparameter_descriptions}
 
