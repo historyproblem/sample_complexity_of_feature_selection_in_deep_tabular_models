@@ -138,3 +138,10 @@ mlflow.db
 mlflow.db-*
 outputs
 .vscode
+
+/baselines
+/paper/data
+ablation_data/
+paper/ablation_beta
+paper/standalone
+paper/manuscript
