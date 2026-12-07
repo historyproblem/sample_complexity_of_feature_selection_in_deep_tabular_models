@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import math
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,26 +12,38 @@ import torch.nn as nn
 from hydra.utils import instantiate
 from omegaconf import DictConfig, OmegaConf
 from torch.utils.data import DataLoader
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Optional
 
 from net_complexity.data.dataloaders import Dataloaders
 from net_complexity.metrics.base import BaseMetric, Multimetric
-from net_complexity.models.feature_selection import get_gumbel_modules, get_stg_modules
-from net_complexity.training.adaptive_lambda import ACCURACY_METRIC_NAMES, AdaptiveLambdaController
+from net_complexity.models.aig import AIGBlockGate
+from net_complexity.models.feature_selection import get_AIG_modules, get_gumbel_modules, get_stg_modules
+from net_complexity.training.adaptive_lambda import (
+    ACCURACY_METRIC_NAMES, AdaptiveLambdaController, AccuracyOnlyLambdaController,
+)
+from net_complexity.training.pruning_resume import capture_eval_runtime, restore_eval_runtime
+from net_complexity.training.gradient_norms import GradientNormLogger
 from net_complexity.training.meta import Metrics
 from net_complexity.training.randomness import set_random_seed
-from net_complexity.training.run_history import RunHistory
+from net_complexity.training.interruption import TrainingInterrupted
+from net_complexity.training.run_history import RunHistory, _filter_channel_metrics
 from net_complexity.training.tracking import MLflowLogger
 from net_complexity.tuning.restart_guard import CollapseDetected, CollapseGuard
 
 
 EpochEndCallback = Callable[
-    [int, Mapping[str, float], Mapping[str, float], nn.Module, torch.optim.Optimizer, RunHistory | None],
+    [int, Mapping[str, float], Mapping[str, float], nn.Module, torch.optim.Optimizer, Optional[RunHistory]],
     None,
 ]
 ProgressContext = Mapping[str, Any]
+ModelInitializer = Callable[[nn.Module], None]
+OptimizerInitializer = Callable[
+    [nn.Module, torch.optim.Optimizer], Optional[Mapping[str, Any]]
+]
 LAMBDA_CONFIG_PATH = "model.lambda_coef"
 REPO_ROOT = Path(__file__).resolve().parents[3]
+AUTO_LOG_STEP_TARGET_LAMBDA = 1e1
+AUTO_LOG_STEP_EPOCH_FRACTION = 1.0 / 3.0
 
 
 def _is_mlflow_enabled(config: DictConfig) -> bool:
@@ -47,11 +60,18 @@ class OptimizerBuildInfo:
     gate_param_group_enabled: bool = False
     num_gates: int = 0
     num_gate_param_tensors: int = 0
+    pretrained_lr_scale: float | None = None
+    num_pretrained_param_tensors: int = 0
+
+
+# Keys of the `optimizer` config section consumed by _build_optimizer itself
+# rather than passed to the optimizer class.
+_OPTIMIZER_EXTENSION_KEYS = frozenset({"gate_weight_decay_scale", "pretrained_lr_scale"})
 
 
 @dataclass(frozen=True)
 class GateParameterSpec:
-    parameter: nn.Parameter
+    parameters: tuple[nn.Parameter, ...]
     num_gates: int
 
 
@@ -61,6 +81,9 @@ class BaselineAccuracyReference:
     history_path: Path
     metric_name: str
     accuracy_by_epoch: dict[int, float]
+    full_train_time_sec: float = 0.0
+    num_epochs_executed: int = 0
+    generated_for_current_run: bool = False
 
 
 @dataclass
@@ -109,6 +132,12 @@ class SchedulerState:
         self.scheduler.step(metric_value)
 
 
+SchedulerInitializer = Callable[
+    [nn.Module, torch.optim.Optimizer, Optional[SchedulerState]],
+    Optional[Mapping[str, Any]],
+]
+
+
 def _build_scheduler(config: DictConfig, optimizer: torch.optim.Optimizer) -> SchedulerState | None:
     scheduler_cfg = getattr(config, "scheduler", None)
     if scheduler_cfg is None:
@@ -134,6 +163,16 @@ def _build_scheduler(config: DictConfig, optimizer: torch.optim.Optimizer) -> Sc
 
 
 def _iter_gate_parameter_specs(model: nn.Module) -> list[GateParameterSpec]:
+    """Collect gate parameters eligible for a separate optimizer param group.
+
+    Gumbel/STG: the per-channel logits/mu tensor, one gate per channel
+    (num_gates = channel count) — matches the existing main_gumbel pipeline.
+
+    AIG: only the block gate's *final* router conv (weight + bias) — mirroring
+    the reference ConvNet-AIG optimizer, which splits out only 'fc2' (not the
+    hidden fc1/fc1bn layer) into its own param group. One AIG gate makes a
+    single block-level decision, so num_gates = 1 per block (not per-channel).
+    """
     gate_specs: list[GateParameterSpec] = []
     seen_parameter_ids: set[int] = set()
 
@@ -143,7 +182,7 @@ def _iter_gate_parameter_specs(model: nn.Module) -> list[GateParameterSpec]:
         if parameter.requires_grad and parameter_id not in seen_parameter_ids:
             gate_specs.append(
                 GateParameterSpec(
-                    parameter=parameter,
+                    parameters=(parameter,),
                     num_gates=int(parameter.shape[0]),
                 )
             )
@@ -155,19 +194,59 @@ def _iter_gate_parameter_specs(model: nn.Module) -> list[GateParameterSpec]:
         if parameter.requires_grad and parameter_id not in seen_parameter_ids:
             gate_specs.append(
                 GateParameterSpec(
-                    parameter=parameter,
+                    parameters=(parameter,),
                     num_gates=int(parameter.numel()),
                 )
             )
             seen_parameter_ids.add(parameter_id)
 
+    for module in get_AIG_modules(model).values():
+        gate = module if isinstance(module, AIGBlockGate) else module.gate
+        final_conv = gate.router[-1]
+        parameters = tuple(
+            parameter
+            for parameter in (final_conv.weight, final_conv.bias)
+            if parameter is not None
+            and parameter.requires_grad
+            and id(parameter) not in seen_parameter_ids
+        )
+        if parameters:
+            gate_specs.append(GateParameterSpec(parameters=parameters, num_gates=1))
+            seen_parameter_ids.update(id(parameter) for parameter in parameters)
+
     return gate_specs
+
+
+def _pretrained_parameter_ids(model: nn.Module) -> set[int]:
+    """ids of the parameters a backbone filled from a pretrained checkpoint.
+
+    Backbones that load pretrained weights (``MobileNetV2``) list them in
+    ``pretrained_parameter_names``, relative to themselves. Names that no
+    longer resolve — e.g. a block since replaced by layer skipping — are
+    skipped.
+    """
+    parameter_ids: set[int] = set()
+    for module in model.modules():
+        for name in getattr(module, "pretrained_parameter_names", ()):
+            try:
+                parameter_ids.add(id(module.get_parameter(name)))
+            except AttributeError:
+                continue
+    return parameter_ids
 
 
 def _build_optimizer(
     config: DictConfig,
     model: nn.Module,
 ) -> tuple[torch.optim.Optimizer, OptimizerBuildInfo]:
+    """Build the optimizer, optionally with extra param groups.
+
+    ``optimizer.gate_weight_decay_scale`` puts the gate parameters in their
+    own group with a rescaled weight decay. ``optimizer.pretrained_lr_scale``
+    gives the parameters loaded from a pretrained checkpoint ``lr * scale``
+    while everything new (gates, a re-initialised classifier) keeps ``lr`` —
+    the usual fine-tuning split. Both default to off.
+    """
     optimizer_cfg = getattr(config, "optimizer", None)
     if optimizer_cfg is None:
         raise ValueError("optimizer config must be defined.")
@@ -175,59 +254,93 @@ def _build_optimizer(
     optimizer_kwargs = {
         key: value
         for key, value in optimizer_cfg.items()
-        if key != "gate_weight_decay_scale"
+        if key not in _OPTIMIZER_EXTENSION_KEYS
     }
     gate_weight_decay_scale = getattr(optimizer_cfg, "gate_weight_decay_scale", None)
-    if gate_weight_decay_scale is None:
+    pretrained_lr_scale = getattr(optimizer_cfg, "pretrained_lr_scale", None)
+    if gate_weight_decay_scale is None and pretrained_lr_scale is None:
         return (
             instantiate(optimizer_kwargs, params=model.parameters(), _convert_="all"),
             OptimizerBuildInfo(),
         )
 
-    gate_weight_decay_scale = float(gate_weight_decay_scale)
-    if gate_weight_decay_scale < 0.0:
-        raise ValueError("optimizer.gate_weight_decay_scale must be >= 0.")
+    info_kwargs: dict[str, Any] = {}
+    base_weight_decay = float(getattr(optimizer_cfg, "weight_decay", 0.0))
 
-    gate_specs = _iter_gate_parameter_specs(model)
-    num_gates = sum(spec.num_gates for spec in gate_specs)
-    if num_gates <= 0:
-        return (
-            instantiate(optimizer_kwargs, params=model.parameters(), _convert_="all"),
-            OptimizerBuildInfo(gate_weight_decay_scale=gate_weight_decay_scale),
-        )
+    gate_parameters: list[nn.Parameter] = []
+    gate_weight_decay = base_weight_decay
+    if gate_weight_decay_scale is not None:
+        gate_weight_decay_scale = float(gate_weight_decay_scale)
+        if gate_weight_decay_scale < 0.0:
+            raise ValueError("optimizer.gate_weight_decay_scale must be >= 0.")
+        info_kwargs["gate_weight_decay_scale"] = gate_weight_decay_scale
 
-    gate_parameter_ids = {id(spec.parameter) for spec in gate_specs}
+        gate_specs = _iter_gate_parameter_specs(model)
+        num_gates = sum(spec.num_gates for spec in gate_specs)
+        if num_gates <= 0 and pretrained_lr_scale is None:
+            return (
+                instantiate(optimizer_kwargs, params=model.parameters(), _convert_="all"),
+                OptimizerBuildInfo(**info_kwargs),
+            )
+        if num_gates > 0:
+            gate_parameters = [parameter for spec in gate_specs for parameter in spec.parameters]
+            gate_weight_decay = base_weight_decay * gate_weight_decay_scale / float(num_gates)
+            info_kwargs.update(
+                gate_weight_decay=gate_weight_decay,
+                gate_param_group_enabled=True,
+                num_gates=num_gates,
+                num_gate_param_tensors=len(gate_parameters),
+            )
+
+    gate_parameter_ids = {id(parameter) for parameter in gate_parameters}
     base_parameters = [
         parameter
         for parameter in model.parameters()
         if parameter.requires_grad and id(parameter) not in gate_parameter_ids
     ]
-    gate_parameters = [spec.parameter for spec in gate_specs]
 
-    base_weight_decay = float(getattr(optimizer_cfg, "weight_decay", 0.0))
-    gate_weight_decay = base_weight_decay * gate_weight_decay_scale / float(num_gates)
+    pretrained_parameters: list[nn.Parameter] = []
+    if pretrained_lr_scale is not None:
+        pretrained_lr_scale = float(pretrained_lr_scale)
+        if pretrained_lr_scale < 0.0:
+            raise ValueError("optimizer.pretrained_lr_scale must be >= 0.")
+        base_lr = getattr(optimizer_cfg, "lr", None)
+        if base_lr is None:
+            raise ValueError("optimizer.lr must be set explicitly to use pretrained_lr_scale.")
+        pretrained_ids = _pretrained_parameter_ids(model)
+        pretrained_parameters = [p for p in base_parameters if id(p) in pretrained_ids]
+        base_parameters = [p for p in base_parameters if id(p) not in pretrained_ids]
+        info_kwargs.update(
+            pretrained_lr_scale=pretrained_lr_scale,
+            num_pretrained_param_tensors=len(pretrained_parameters),
+        )
+        if not pretrained_parameters:
+            print(
+                "[optimizer] pretrained_lr_scale is set but the model reports no "
+                "pretrained parameters — every parameter trains at optimizer.lr."
+            )
+
     param_groups: list[dict[str, Any]] = []
     if base_parameters:
         param_groups.append({
             "params": base_parameters,
             "weight_decay": base_weight_decay,
         })
-    param_groups.append({
-        "params": gate_parameters,
-        "weight_decay": gate_weight_decay,
-    })
+    if pretrained_parameters:
+        param_groups.append({
+            "params": pretrained_parameters,
+            "weight_decay": base_weight_decay,
+            "lr": float(base_lr) * pretrained_lr_scale,
+            "name": "pretrained",
+        })
+    if gate_parameters:
+        param_groups.append({
+            "params": gate_parameters,
+            "weight_decay": gate_weight_decay,
+        })
 
     optimizer = instantiate(optimizer_kwargs, params=param_groups, _convert_="all")
-    return (
-        optimizer,
-        OptimizerBuildInfo(
-            gate_weight_decay_scale=gate_weight_decay_scale,
-            gate_weight_decay=gate_weight_decay,
-            gate_param_group_enabled=True,
-            num_gates=num_gates,
-            num_gate_param_tensors=len(gate_parameters),
-        ),
-    )
+    return optimizer, OptimizerBuildInfo(**info_kwargs)
 
 
 def _to_float(value: Any) -> float | None:
@@ -340,18 +453,33 @@ def _load_baseline_accuracy_history(history_path: Path) -> tuple[str, dict[int, 
     return metric_name, accuracy_by_epoch
 
 
-def _load_baseline_accuracy_reference(root_dir: Path) -> BaselineAccuracyReference | None:
+def _load_baseline_accuracy_reference(
+    root_dir: Path,
+    *,
+    generated_for_current_run: bool = False,
+) -> BaselineAccuracyReference | None:
     history_candidates = _iter_baseline_history_candidates(root_dir)
     if not history_candidates:
         return None
 
     history_path = history_candidates[-1]
     metric_name, accuracy_by_epoch = _load_baseline_accuracy_history(history_path)
+    full_train_time_sec = 0.0
+    num_epochs_executed = 0
+    with history_path.open(newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            epoch_time = row.get("epoch_time_sec")
+            if epoch_time not in {None, ""}:
+                full_train_time_sec += float(epoch_time)
+            num_epochs_executed += 1
     return BaselineAccuracyReference(
         root_dir=root_dir,
         history_path=history_path,
         metric_name=metric_name,
         accuracy_by_epoch=accuracy_by_epoch,
+        full_train_time_sec=full_train_time_sec,
+        num_epochs_executed=num_epochs_executed,
+        generated_for_current_run=generated_for_current_run,
     )
 
 
@@ -374,7 +502,7 @@ def _build_baseline_training_config(config: DictConfig, baseline_root_dir: Path)
     baseline_run_name = (
         f"{_resolve_expected_run_name(config) or 'run'}_baseline_no_pruning"
     )
-    OmegaConf.update(baseline_config, "run_history.run_name", baseline_run_name, merge=False)
+    OmegaConf.update(baseline_config, "run_history.run_name", baseline_run_name, merge=False, force_add=True)
     if _config_has_path(baseline_config, "mlflow.run_name"):
         OmegaConf.update(baseline_config, "mlflow.run_name", baseline_run_name, merge=False)
     if _config_has_path(baseline_config, "mlflow.enabled"):
@@ -411,13 +539,18 @@ def _ensure_adaptive_baseline_reference(
     baseline_config = _build_baseline_training_config(config, baseline_root_dir)
     baseline_progress_context = dict(progress_context or {})
     baseline_progress_context["baseline_reference_run"] = True
+    baseline_progress_context.pop("grid_params", None)
+    baseline_progress_context.pop("optuna_trial_params", None)
     run_training(
         baseline_config,
         epoch_end_callback=None,
         progress_context=baseline_progress_context,
     )
 
-    baseline_reference = _load_baseline_accuracy_reference(baseline_root_dir)
+    baseline_reference = _load_baseline_accuracy_reference(
+        baseline_root_dir,
+        generated_for_current_run=True,
+    )
     if baseline_reference is None:
         raise FileNotFoundError(
             f"Baseline run finished but no history.csv was found under: {baseline_root_dir}"
@@ -504,16 +637,29 @@ def _assert_runtime_lambda_consistency(
 ) -> dict[str, Any]:
     cfg_lambda = _resolve_lambda_value(config)
     model_lambda = _resolve_model_lambda_coef(model)
-    assert cfg_lambda is not None, f"cfg.{LAMBDA_CONFIG_PATH} is missing."
-    assert model_lambda is not None, "Instantiated model is missing lambda_coef."
-    assert abs(float(cfg_lambda) - float(model_lambda)) < 1e-12, (
-        f"cfg.{LAMBDA_CONFIG_PATH}={cfg_lambda} does not match model.lambda_coef={model_lambda}."
-    )
+    # Some pruning methods (including AutoPruner) own their regularization
+    # coefficient inside channel selectors rather than on the top-level model.
+    # Keep the strict check whenever the generic lambda controller is in use.
+    if cfg_lambda is None and model_lambda is None:
+        assert not _adaptive_lambda_enabled(config.training_arguments), (
+            f"cfg.{LAMBDA_CONFIG_PATH} is missing for adaptive_lambda."
+        )
+        warmup_cfg = getattr(config.training_arguments, "lambda_warmup", None)
+        assert not bool(getattr(warmup_cfg, "enabled", False)), (
+            f"cfg.{LAMBDA_CONFIG_PATH} is missing for lambda_warmup."
+        )
+    else:
+        assert cfg_lambda is not None, f"cfg.{LAMBDA_CONFIG_PATH} is missing."
+        assert model_lambda is not None, "Instantiated model is missing lambda_coef."
+        assert abs(float(cfg_lambda) - float(model_lambda)) < 1e-12, (
+            f"cfg.{LAMBDA_CONFIG_PATH}={cfg_lambda} does not match model.lambda_coef={model_lambda}."
+        )
 
     progress_context = progress_context or {}
     grid_params = progress_context.get("grid_params") or {}
     if LAMBDA_CONFIG_PATH in grid_params:
         grid_lambda = float(grid_params[LAMBDA_CONFIG_PATH])
+        assert cfg_lambda is not None, f"cfg.{LAMBDA_CONFIG_PATH} is missing."
         assert abs(float(cfg_lambda) - grid_lambda) < 1e-12, (
             f"grid_params['{LAMBDA_CONFIG_PATH}']={grid_lambda} does not match "
             f"cfg.{LAMBDA_CONFIG_PATH}={cfg_lambda}."
@@ -522,6 +668,7 @@ def _assert_runtime_lambda_consistency(
     trial_params = progress_context.get("optuna_trial_params") or {}
     if LAMBDA_CONFIG_PATH in trial_params:
         trial_lambda = float(trial_params[LAMBDA_CONFIG_PATH])
+        assert cfg_lambda is not None, f"cfg.{LAMBDA_CONFIG_PATH} is missing."
         assert abs(float(cfg_lambda) - trial_lambda) < 1e-12, (
             f"trial.params['{LAMBDA_CONFIG_PATH}']={trial_lambda} does not match "
             f"cfg.{LAMBDA_CONFIG_PATH}={cfg_lambda}."
@@ -1002,6 +1149,55 @@ def _resolve_model_gumbel_gate_modes(model: nn.Module) -> tuple[str | None, str 
     )
 
 
+def _load_model_checkpoint_for_evaluation(
+    model: nn.Module,
+    checkpoint_path: Path,
+    *,
+    device: str,
+    gate_mode_schedule: GateModeScheduleState | None = None,
+) -> dict[str, Any]:
+    """Restore the model and non-state-dict settings used by an epoch checkpoint."""
+    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
+    model.load_state_dict(checkpoint["model_state_dict"])
+
+    if "epoch_event" in checkpoint:
+        from .pruning_resume import validate_epoch_eval_checkpoint
+        validate_epoch_eval_checkpoint(checkpoint, model)
+        return checkpoint
+
+    extra_state = checkpoint.get("extra_state", {})
+    lambda_coef = extra_state.get("model_lambda_coef")
+    bypass_gumbel = extra_state.get("gumbel_bypass_enabled")
+    if lambda_coef is not None:
+        _set_model_lambda_coef(
+            model,
+            float(lambda_coef),
+            bypass_gumbel=(
+                bool(bypass_gumbel) if bypass_gumbel is not None else None
+            ),
+        )
+
+    train_gate_mode = extra_state.get("gumbel_train_gate_mode")
+    eval_gate_mode = extra_state.get("gumbel_eval_gate_mode")
+    checkpoint_epoch = int(checkpoint["epoch"])
+    if gate_mode_schedule is not None and (
+        train_gate_mode is None or eval_gate_mode is None
+    ):
+        scheduled_train_mode, scheduled_eval_mode, _ = (
+            gate_mode_schedule.resolve_epoch_state(checkpoint_epoch)
+        )
+        train_gate_mode = train_gate_mode or scheduled_train_mode
+        eval_gate_mode = eval_gate_mode or scheduled_eval_mode
+    if train_gate_mode is not None or eval_gate_mode is not None:
+        _set_model_gumbel_gate_modes(
+            model,
+            train_gate_mode=train_gate_mode,
+            eval_gate_mode=eval_gate_mode,
+        )
+
+    return checkpoint
+
+
 def _progress_prefix(progress_context: ProgressContext | None = None) -> str | None:
     parts: list[str] = []
     if progress_context is not None:
@@ -1253,11 +1449,55 @@ def _build_lambda_warmup(training_arguments: DictConfig) -> LambdaWarmupState | 
     )
 
 
+def _is_auto_log_step(value: Any) -> bool:
+    return value is None or str(value).strip().lower() == "auto"
+
+
+def _resolve_adaptive_lambda_log_step_init(
+    training_arguments: DictConfig,
+    adaptive_cfg: DictConfig,
+    *,
+    initial_lambda_coef: float,
+    warmup_epochs: int,
+    update_every_epochs: int,
+) -> float:
+    raw_value = getattr(adaptive_cfg, "log_step_init", "auto")
+    if not _is_auto_log_step(raw_value):
+        return float(raw_value)
+
+    num_epochs = int(getattr(training_arguments, "num_epochs", 200))
+    if num_epochs <= 0:
+        raise ValueError("training_arguments.num_epochs must be > 0 for adaptive_lambda.log_step_init=auto.")
+    if update_every_epochs <= 0:
+        raise ValueError("adaptive_lambda.update_every_epochs must be >= 1.")
+    if not math.isfinite(initial_lambda_coef) or initial_lambda_coef <= 0.0:
+        raise ValueError(
+            "adaptive_lambda.log_step_init=auto requires model.lambda_coef > 0."
+        )
+    if initial_lambda_coef >= AUTO_LOG_STEP_TARGET_LAMBDA:
+        raise ValueError(
+            "adaptive_lambda.log_step_init=auto requires model.lambda_coef "
+            f"< {AUTO_LOG_STEP_TARGET_LAMBDA:g}."
+        )
+
+    target_epoch = float(num_epochs) * AUTO_LOG_STEP_EPOCH_FRACTION
+    update_window = target_epoch - float(warmup_epochs)
+    update_slots = math.floor(update_window / float(update_every_epochs))
+    if update_slots <= 0:
+        raise ValueError(
+            "adaptive_lambda.log_step_init=auto requires at least one lambda update "
+            "within the first third of training."
+        )
+
+    return math.log(AUTO_LOG_STEP_TARGET_LAMBDA / initial_lambda_coef) / float(update_slots)
+
+
 def _build_adaptive_lambda(
     training_arguments: DictConfig,
     model: nn.Module,
     *,
     baseline_accuracy_by_epoch: Mapping[int, float] | None = None,
+    adaptive_lambda_state: Mapping[str, Any] | None = None,
 ) -> AdaptiveLambdaController | None:
     cfg = getattr(training_arguments, "adaptive_lambda", None)
     if cfg is None or not bool(getattr(cfg, "enabled", False)):
@@ -1270,25 +1510,86 @@ def _build_adaptive_lambda(
     initial_lambda_coef = _resolve_model_lambda_coef(model)
     if initial_lambda_coef is None:
         raise ValueError("adaptive_lambda requires a model with a numeric lambda_coef.")
+    control_mode = str(getattr(cfg, "control_mode", "legacy"))
+    if control_mode == "accuracy_only":
+        data = OmegaConf.to_container(cfg, resolve=True)
+        allowed = {"enabled", "control_mode", "alpha_init", "alpha_min", "alpha_max",
+                   "soft_drop", "hard_drop", "gap_window", "update_every_search_epochs",
+                   "initial_search_warmup", "reentry_samples", "log_step"}
+        unknown = set(data) - allowed
+        if unknown:
+            raise ValueError(f"accuracy_only rejects unknown/legacy controller options: {sorted(unknown)}")
+        if baseline_accuracy_by_epoch is None:
+            raise ValueError("accuracy_only requires a supplied immutable validation reference")
+        if _is_auto_log_step(data.get("log_step", "auto")):
+            restored_config = (
+                adaptive_lambda_state.get("config")
+                if isinstance(adaptive_lambda_state, Mapping)
+                else None
+            )
+            if isinstance(restored_config, Mapping) and "log_step" in restored_config:
+                data["log_step"] = float(restored_config["log_step"])
+            else:
+                stage_cfg = getattr(training_arguments, "accuracy_guided_stage", None)
+                controller_horizon_epochs = (
+                    getattr(stage_cfg, "controller_horizon_epochs", None)
+                    if stage_cfg is not None
+                    else None
+                )
+                auto_training_arguments = training_arguments
+                if controller_horizon_epochs is not None:
+                    auto_training_arguments = OmegaConf.create(
+                        {"num_epochs": int(controller_horizon_epochs)}
+                    )
+                auto_cfg = OmegaConf.create({"log_step_init": "auto"})
+                data["log_step"] = _resolve_adaptive_lambda_log_step_init(
+                    auto_training_arguments,
+                    auto_cfg,
+                    initial_lambda_coef=float(initial_lambda_coef),
+                    warmup_epochs=int(data["initial_search_warmup"]),
+                    update_every_epochs=int(data["update_every_search_epochs"]),
+                )
+        kwargs = {key: value for key, value in data.items()
+                  if key not in {"enabled", "control_mode", "alpha_init"}}
+        return AccuracyOnlyLambdaController(initial_lambda_coef=initial_lambda_coef,
+            reference_accuracy_by_epoch=baseline_accuracy_by_epoch, **kwargs)
+    if control_mode != "legacy":
+        raise ValueError(f"Unknown adaptive lambda control_mode: {control_mode}")
     recovery_cfg = getattr(cfg, "recovery", None)
     recovery_config = (
         OmegaConf.to_container(recovery_cfg, resolve=True)
         if recovery_cfg is not None
         else None
     )
+    if get_AIG_modules(model) and bool((recovery_config or {}).get("enabled", False)):
+        raise ValueError(
+            "AIG adaptive lambda requires training_arguments.adaptive_lambda.recovery.enabled=false "
+            "because open-bias recovery is only implemented for Gumbel selectors."
+        )
     adaptive_log_step_max_epoch = getattr(cfg, "adaptive_log_step_max_epoch", None)
+
+    lambda_max = getattr(cfg, "lambda_max", 80.0)
+    warmup_epochs = int(getattr(cfg, "warmup_epochs", 10))
+    update_every_epochs = int(getattr(cfg, "update_every_epochs", 3))
+    log_step_init = _resolve_adaptive_lambda_log_step_init(
+        training_arguments,
+        cfg,
+        initial_lambda_coef=float(initial_lambda_coef),
+        warmup_epochs=warmup_epochs,
+        update_every_epochs=update_every_epochs,
+    )
 
     return AdaptiveLambdaController(
         initial_lambda_coef=initial_lambda_coef,
         reference_accuracy_by_epoch=baseline_accuracy_by_epoch,
-        warmup_epochs=int(getattr(cfg, "warmup_epochs", 10)),
-        update_every_epochs=int(getattr(cfg, "update_every_epochs", 3)),
+        warmup_epochs=warmup_epochs,
+        update_every_epochs=update_every_epochs,
         acc_window=int(getattr(cfg, "acc_window", 3)),
         lambda_min=float(getattr(cfg, "lambda_min", 1e-8)),
-        lambda_max=float(getattr(cfg, "lambda_max", 80.0)),
-        log_step_init=float(getattr(cfg, "log_step_init", 0.6931471805599453)),
+        lambda_max=None if lambda_max is None else float(lambda_max),
+        log_step_init=log_step_init,
         log_step_min=float(getattr(cfg, "log_step_min", 0.04879016416943205)),
-        adaptive_log_step_enabled=bool(getattr(cfg, "adaptive_log_step_enabled", True)),
+        adaptive_log_step_enabled=bool(getattr(cfg, "adaptive_log_step_enabled", False)),
         prune_rate_low_per_epoch=float(getattr(cfg, "prune_rate_low_per_epoch", 0.02)),
         prune_rate_high_per_epoch=float(getattr(cfg, "prune_rate_high_per_epoch", 0.07)),
         log_step_boost_factor=float(getattr(cfg, "log_step_boost_factor", 2.0)),
@@ -1300,27 +1601,6 @@ def _build_adaptive_lambda(
         ),
         soft_drop=float(getattr(cfg, "soft_drop", 0.02)),
         hard_drop=float(getattr(cfg, "hard_drop", 0.05)),
-        soft_step_shrink=float(getattr(cfg, "soft_step_shrink", 0.5)),
-        hard_step_shrink=float(getattr(cfg, "hard_step_shrink", 0.25)),
-        collapse_acc_threshold=float(getattr(cfg, "collapse_acc_threshold", 0.15)),
-        collapse_loss_threshold=float(getattr(cfg, "collapse_loss_threshold", 2.15)),
-        collapse_zero_prob_threshold=float(getattr(cfg, "collapse_zero_prob_threshold", 0.90)),
-        collapse_acc_drop_threshold=float(getattr(cfg, "collapse_acc_drop_threshold", 0.40)),
-        rollback_check_every_epochs=int(getattr(cfg, "rollback_check_every_epochs", 1)),
-        rollback_acc_drop_threshold=float(getattr(cfg, "rollback_acc_drop_threshold", 0.20)),
-        rollback_compare_epoch_lookback=(
-            None
-            if getattr(cfg, "rollback_compare_epoch_lookback", None) is None
-            else int(getattr(cfg, "rollback_compare_epoch_lookback"))
-        ),
-        rollback_epoch_lookback=int(getattr(cfg, "rollback_epoch_lookback", 20)),
-        lambda_increase_cooldown_epochs=int(
-            getattr(cfg, "lambda_increase_cooldown_epochs", 10)
-        ),
-        rollback_on_degradation=bool(getattr(cfg, "rollback_on_degradation", True)),
-        rollback_on_collapse=bool(getattr(cfg, "rollback_on_collapse", True)),
-        max_rollbacks=int(getattr(cfg, "max_rollbacks", 6)),
-        freeze_on_rollback_limit=bool(getattr(cfg, "freeze_on_rollback_limit", True)),
         recovery_config=recovery_config,
     )
 
@@ -1416,7 +1696,40 @@ def evaluate(model: nn.Module,
     for X, y in dataloader:
         X, y = X.to(device), y.to(device)
         output = model(X, y)
+        if not torch.isfinite(output.logits).all() or not torch.isfinite(output.loss).all():
+            raise FloatingPointError("Non-finite validation output/loss.")
         metric.update(X, output, y, model)
+
+
+def _resolve_gradient_group_key(parameter_name: str) -> str:
+    """Map a parameter name to a layer/block key, e.g. 'backbone.layer2.1.conv1.weight' -> 'layer2_1'."""
+    parts = parameter_name.split(".")
+    if parts and parts[0] == "backbone":
+        parts = parts[1:]
+    if len(parts) >= 2 and parts[0].startswith("layer") and parts[1].isdigit():
+        return f"{parts[0]}_{parts[1]}"
+    return parts[0] if parts else parameter_name
+
+
+def _compute_block_gradient_norms(model: nn.Module) -> dict[str, float]:
+    """L2 norm of the currently populated .grad tensors, grouped by residual block."""
+    squared_norms_by_group: dict[str, float] = {}
+    total_squared_norm = 0.0
+
+    for name, parameter in model.named_parameters():
+        if not parameter.requires_grad or parameter.grad is None:
+            continue
+        squared_norm = float(parameter.grad.detach().pow(2).sum().item())
+        group_key = _resolve_gradient_group_key(name)
+        squared_norms_by_group[group_key] = squared_norms_by_group.get(group_key, 0.0) + squared_norm
+        total_squared_norm += squared_norm
+
+    grad_norms = {
+        f"grad_norm_{group_key}": math.sqrt(squared_norm)
+        for group_key, squared_norm in squared_norms_by_group.items()
+    }
+    grad_norms["grad_norm_total"] = math.sqrt(total_squared_norm)
+    return grad_norms
 
 
 def train_epoch(model,
@@ -1428,22 +1741,70 @@ def train_epoch(model,
                 epoch: int = 0,
                 run_history: RunHistory | None = None,
                 scheduler_state: SchedulerState | None = None,
-                progress_context: ProgressContext | None = None):
-    """Train for one epoch."""
+                progress_context: ProgressContext | None = None,
+                gradient_norm_logger: GradientNormLogger | None = None,
+                training_ledger: dict[str, Any] | None = None,
+                epoch_measurements: dict[str, Any] | None = None) -> dict[str, float]:
+    """Train for one epoch. Returns the epoch-average per-block gradient L2 norms."""
     model.train()
 
-    for X, y in dataloaders.train_dataloader:
+    grad_norm_sums: dict[str, float] = {}
+    num_batches = 0
+    gate_penalty_sum = 0.0
+    training_examples = 0
+
+    for batch_index, (X, y) in enumerate(dataloaders.train_dataloader):
+        from .interruption import check_stop
+        check_stop(epoch=epoch, batches=batch_index)
         X, y = X.to(device), y.to(device)
         output = model(X, y)
+        if training_ledger is not None:
+            training_ledger["consumed_training_examples"] += int(y.shape[0])
+        training_examples += int(y.shape[0])
+        # The explicit penalty retains tiny alpha contributions that can round
+        # away when subtracting CE from the already summed FP32 total loss.
+        actual_penalty = getattr(output, "reg_loss", None)
+        if actual_penalty is None:
+            actual_penalty = output.loss - output.ce_loss
+        gate_penalty_sum += float(torch.as_tensor(actual_penalty).detach()) * int(y.shape[0])
 
+        if not torch.isfinite(output.loss).all():
+            raise FloatingPointError("Non-finite training loss; refusing optimizer update.")
         metrics.train_metrics.update(X, output, y, model)
 
+        collect_gradient_norms = (
+            gradient_norm_logger is not None
+            and batch_index % gradient_norm_logger.every_n_batches == 0
+        )
+        if collect_gradient_norms:
+            gradient_norm_logger.collect_autograd("ce", output.ce_loss)
+            regularization_term = output.loss - output.ce_loss
+            gradient_norm_logger.collect_autograd("regularization", regularization_term)
         output.loss.backward()
+
+        for key, value in _compute_block_gradient_norms(model).items():
+            if not math.isfinite(value):
+                raise FloatingPointError("Non-finite gradient; refusing optimizer update.")
+            grad_norm_sums[key] = grad_norm_sums.get(key, 0.0) + value
+        num_batches += 1
+
+        if collect_gradient_norms:
+            gradient_norm_logger.collect_total()
         optimizer.step()
+        if training_ledger is not None:
+            training_ledger["optimizer_updates"] += 1
         if scheduler_state is not None and scheduler_state.interval == "batch":
             batch_metrics = collect_batch_metrics(output, y, model) if scheduler_state.needs_metric else {}
             scheduler_state.step(batch_metrics)
         optimizer.zero_grad()
+        check_stop(epoch=epoch, batches=batch_index + 1)
+
+    if epoch_measurements is not None:
+        epoch_measurements["train_L_gate_mean"] = (gate_penalty_sum / training_examples
+                                                   if training_examples else None)
+    if num_batches == 0:
+        return {}
+    return {key: value / num_batches for key, value in grad_norm_sums.items()}
 
 
 def train(model: nn.Module,
@@ -1457,7 +1818,14 @@ def train(model: nn.Module,
           mlflow_logger=None,
           run_history: RunHistory | None = None,
           epoch_end_callback: EpochEndCallback | None = None,
-          progress_context: ProgressContext | None = None) -> dict[str, Any]:
+          progress_context: ProgressContext | None = None,
+          adaptive_lambda_state: Mapping[str, Any] | None = None,
+          adaptive_epoch_offset: int = 0,
+          adaptive_reference_by_epoch: Mapping[int, float] | None = None,
+          training_ledger: dict[str, Any] | None = None,
+          adaptive_rebase: Mapping[str, Any] | None = None,
+          runtime_initialized_callback: Callable | None = None,
+          exact_resume_checkpoint: Path | None = None) -> dict[str, Any]:
 
     model.to(device)
     last_train_metrics: dict[str, float] = {}
@@ -1468,23 +1836,49 @@ def train(model: nn.Module,
     gate_mode_schedule = _build_gate_mode_schedule(training_arguments)
     batchnorm_recalibration = _build_batchnorm_recalibration(training_arguments)
     collapse_guard = _build_collapse_guard(training_arguments)
+    gradient_norm_cfg = getattr(training_arguments, "gradient_norm_logging", None)
     adaptive_lambda = _build_adaptive_lambda(
         training_arguments,
         model,
         baseline_accuracy_by_epoch=(
-            baseline_accuracy_reference.accuracy_by_epoch
-            if baseline_accuracy_reference is not None
-            else None
+            adaptive_reference_by_epoch if adaptive_reference_by_epoch is not None else (
+                baseline_accuracy_reference.accuracy_by_epoch
+                if baseline_accuracy_reference is not None else None
+            )
         ),
+        adaptive_lambda_state=adaptive_lambda_state,
     )
     completed_epochs = 0
     stop_info: dict[str, Any] | None = None
     recalibration_info: dict[str, Any] | None = None
+    if training_ledger is None:
+        training_ledger = {"global_training_epoch": int(adaptive_epoch_offset),
+            "search_epochs_consumed": 0, "optimizer_updates": 0, "consumed_training_examples": 0}
+    if run_history is not None:
+        run_history.training_ledger = training_ledger
+    stage_metadata = OmegaConf.to_container(
+        getattr(training_arguments, "accuracy_guided_stage", OmegaConf.create({})), resolve=True)
+    epoch_events_enabled = bool(stage_metadata) or isinstance(adaptive_lambda, AccuracyOnlyLambdaController)
 
     def _apply_adaptive_lambda(target_model: nn.Module, lambda_coef: float) -> None:
         _set_model_lambda_coef(target_model, lambda_coef, bypass_gumbel=False)
 
+    if adaptive_epoch_offset < 0:
+        raise ValueError("adaptive_epoch_offset must be nonnegative.")
+    if adaptive_lambda_state is not None:
+        if adaptive_lambda is None:
+            raise ValueError("Cannot restore adaptive lambda state with its controller disabled.")
+        adaptive_lambda.load_state_dict(adaptive_lambda_state)
+        if adaptive_lambda.last_epoch > adaptive_epoch_offset:
+            raise ValueError("Adaptive lambda state is ahead of the requested epoch offset.")
+
     if adaptive_lambda is not None:
+        if adaptive_rebase is not None:
+            if not isinstance(adaptive_lambda, AccuracyOnlyLambdaController):
+                raise ValueError("Explicit rebase requires accuracy_only controller")
+            adaptive_lambda.rebase(**dict(adaptive_rebase),
+                global_training_epoch=training_ledger["global_training_epoch"],
+                search_epochs_consumed=training_ledger["search_epochs_consumed"])
         adaptive_lambda.apply_initial_state(
             model,
             apply_lambda=_apply_adaptive_lambda,
@@ -1497,20 +1891,66 @@ def train(model: nn.Module,
                     "history_path": str(baseline_accuracy_reference.history_path),
                     "metric_name": baseline_accuracy_reference.metric_name,
                     "num_epochs": len(baseline_accuracy_reference.accuracy_by_epoch),
+                    "full_train_time_sec": baseline_accuracy_reference.full_train_time_sec,
+                    "num_epochs_executed": baseline_accuracy_reference.num_epochs_executed,
+                    "generated_for_current_run": baseline_accuracy_reference.generated_for_current_run,
+                    "included_in_full_train_time": False,
                 }
             runtime_metadata["adaptive_lambda"] = adaptive_lambda.summary_state()
             run_history.set_runtime_metadata(runtime_metadata)
 
     epoch_num = 1
+    if exact_resume_checkpoint is not None:
+        if adaptive_rebase is not None:
+            raise ValueError("Exact resume is not a recovery-to-search handoff")
+        if any(state is not None for state in (early_stopping, lambda_warmup,
+                gate_mode_schedule, batchnorm_recalibration, collapse_guard)):
+            raise ValueError("Exact resume of legacy auxiliary schedules/guards is unsupported")
+        from .pruning_resume import restore_exact_epoch_checkpoint
+        checkpoint = torch.load(exact_resume_checkpoint, map_location=device, weights_only=True)
+        epoch_num = restore_exact_epoch_checkpoint(checkpoint, model=model, optimizer=optimizer,
+            scheduler_state=scheduler_state, controller=adaptive_lambda, training_ledger=training_ledger,
+            dataloader=dataloaders.train_dataloader, expected_stage=stage_metadata)
+        if run_history is not None:
+            run_history.restore_epoch_selection(checkpoint, Path(exact_resume_checkpoint))
+        completed_epochs = epoch_num - 1
+    if runtime_initialized_callback is not None:
+        runtime_initialized_callback(model, adaptive_lambda)
     while epoch_num <= total_epochs:
+        audit_seed = getattr(training_arguments, "audit_data_seed", None)
+        if audit_seed is not None:
+            # Independent DataLoader RNG: gate draws and model construction must
+            # not change shuffling / worker augmentation seeds between jobs.
+            data_epoch = int(getattr(training_arguments, "global_epoch_offset", 0)) + epoch_num
+            dataloaders.train_dataloader.generator.manual_seed(int(audit_seed) + data_epoch)
+            set_random_seed(int(audit_seed) + data_epoch)
         if lambda_warmup is not None:
             lambda_warmup.step(epoch_num, model)
         if gate_mode_schedule is not None:
             gate_mode_schedule.step(epoch_num, model)
+        epoch_start_hook = getattr(model, "on_train_epoch_start", None)
+        if callable(epoch_start_hook):
+            epoch_start_hook(
+                epoch=epoch_num,
+                optimizer=optimizer,
+                batches_per_epoch=len(dataloaders.train_dataloader),
+            )
         epoch_started_at = perf_counter()
 
         train_started_at = perf_counter()
-        train_epoch(
+
+        gradient_norm_logger = (
+            GradientNormLogger(
+                model,
+                log_per_layer=bool(getattr(gradient_norm_cfg, "log_per_layer", True)),
+                every_n_batches=int(getattr(gradient_norm_cfg, "every_n_batches", 1)),
+            )
+            if gradient_norm_cfg is not None
+            and bool(getattr(gradient_norm_cfg, "enabled", False))
+            else None
+        )
+        epoch_measurements = {}
+        epoch_grad_norms = train_epoch(
             model,
             optimizer,
             dataloaders,
@@ -1521,7 +1961,13 @@ def train(model: nn.Module,
             run_history=run_history,
             scheduler_state=scheduler_state,
             progress_context=progress_context,
+            gradient_norm_logger=gradient_norm_logger,
+            training_ledger=training_ledger,
+            epoch_measurements=epoch_measurements,
         )
+        training_ledger["global_training_epoch"] += 1
+        if adaptive_lambda is not None:
+            training_ledger["search_epochs_consumed"] += 1
         train_time = perf_counter() - train_started_at
 
         valid_started_at = perf_counter()
@@ -1539,8 +1985,22 @@ def train(model: nn.Module,
         valid_time = perf_counter() - valid_started_at
 
         train_metrics = dict(metrics.train_metrics.compute())
+        if gradient_norm_logger is not None:
+            train_metrics.update(gradient_norm_logger.compute())
         valid_metrics = dict(metrics.valid_metrics.compute())
+        validation_end_hook = getattr(model, "on_validation_epoch_end", None)
+        if callable(validation_end_hook):
+            validation_end_hook(
+                epoch=epoch_num,
+                valid_metrics=valid_metrics,
+                optimizer=optimizer,
+            )
         train_metrics["lr"] = float(optimizer.param_groups[0]["lr"])
+        for group in optimizer.param_groups:
+            if group.get("name") == "pretrained":
+                train_metrics["lr_pretrained"] = float(group["lr"])
+        train_metrics.update(epoch_measurements)
+        train_metrics.update({f"train_{key}": value for key, value in (epoch_grad_norms or {}).items()})
         last_train_metrics = train_metrics
         last_valid_metrics = valid_metrics
         observed_epoch_metrics = {
@@ -1551,7 +2011,19 @@ def train(model: nn.Module,
         best_checkpoint_extra_state = {
             "model_lambda_coef": _resolve_model_lambda_coef(model),
             "gumbel_bypass_enabled": _resolve_model_gumbel_bypass(model),
+            "gumbel_train_gate_mode": _resolve_model_gumbel_gate_modes(model)[0],
+            "gumbel_eval_gate_mode": _resolve_model_gumbel_gate_modes(model)[1],
         }
+        evaluated_runtime = capture_eval_runtime(model)
+        if epoch_events_enabled:
+            from net_complexity.models.feature_selection import get_gate_regularization_diagnostics
+            from net_complexity.metrics._channel_prob import survivor_channel_metrics
+            gate_diagnostics = get_gate_regularization_diagnostics(
+                model, float(_resolve_model_lambda_coef(model) or 0.0))
+            survivor_metrics = survivor_channel_metrics(model)
+        else:
+            gate_diagnostics = {}
+            survivor_metrics = {}
 
         if run_history is not None:
             run_history.log_channel_history(epoch_num, model)
@@ -1560,7 +2032,8 @@ def train(model: nn.Module,
         if scheduler_state is not None and scheduler_state.interval == "epoch":
             scheduler_state.step(observed_epoch_metrics)
 
-        if run_history is not None and run_history.should_update_best(epoch_num, valid_metrics):
+        updated_best = run_history is not None and run_history.should_update_best(epoch_num, valid_metrics)
+        if updated_best and not epoch_events_enabled:
             run_history.save_checkpoint(
                 "best.pt",
                 model=model,
@@ -1572,45 +2045,89 @@ def train(model: nn.Module,
             )
 
         controller_metrics: dict[str, Any] = {}
-        adaptive_collapse_handled = False
-        next_epoch_num = epoch_num + 1
         if adaptive_lambda is not None:
             adaptive_step_result = adaptive_lambda.on_epoch_end(
-                epoch=epoch_num,
+                epoch=(training_ledger["global_training_epoch"]
+                       if isinstance(adaptive_lambda, AccuracyOnlyLambdaController)
+                       else adaptive_epoch_offset + epoch_num),
                 model=model,
-                optimizer=optimizer,
                 valid_metrics=valid_metrics,
-                scheduler_state=scheduler_state,
-                scaler=None,
                 apply_lambda=_apply_adaptive_lambda,
             )
             controller_metrics = dict(adaptive_step_result.metrics)
-            adaptive_collapse_handled = (
-                adaptive_step_result.rolled_back
-                or (
-                    adaptive_step_result.collapse_detected
-                    and adaptive_step_result.action in {"collapse_rollback", "rollback_limit_freeze"}
+            if updated_best and not epoch_events_enabled:
+                run_history.update_checkpoint_extra_state(
+                    "best.pt", {"adaptive_lambda_state": adaptive_lambda.state_dict(),
+                                "adaptive_global_epoch": adaptive_epoch_offset + epoch_num},
                 )
-            )
-            if adaptive_step_result.resume_epoch is not None:
-                next_epoch_num = int(adaptive_step_result.resume_epoch)
             if run_history is not None:
                 runtime_metadata = dict(run_history.runtime_metadata)
                 runtime_metadata["adaptive_lambda"] = adaptive_lambda.summary_state()
                 run_history.set_runtime_metadata(runtime_metadata)
 
+        epoch_event = None
+        if epoch_events_enabled:
+            controller_state = adaptive_lambda.state_dict() if adaptive_lambda is not None else None
+            held_state = stage_metadata.get("held_controller_state") if adaptive_lambda is None else None
+            held_alpha = held_state["runtime"]["lambda_coef"] if held_state is not None else None
+            if adaptive_lambda is None:
+                controller_metrics.update(adaptive_lambda_action="hold",
+                    adaptive_lambda_reason="physical_recovery_no_gates")
+            clocks = {"global_training_epoch": training_ledger["global_training_epoch"],
+                "search_epochs_consumed": training_ledger["search_epochs_consumed"],
+                "local_search_epoch": (controller_metrics.get("local_search_epoch", 0))}
+            epoch_event = {"version": 1, "epoch": epoch_num,
+                "eval_runtime": evaluated_runtime, "continuation_runtime": capture_eval_runtime(model),
+                "alpha_used": (held_alpha if held_state is not None
+                               else best_checkpoint_extra_state["model_lambda_coef"]),
+                "alpha_next": (held_alpha if held_state is not None else _resolve_model_lambda_coef(model)),
+                "alpha_semantics": "held_base_no_gate_penalty" if held_state is not None else "search_base",
+                "controller_after_feedback": held_state if held_state is not None else controller_state,
+                "controller_updates_enabled": adaptive_lambda is not None,
+                "controller_feedback": deepcopy(controller_metrics),
+                "survivor_channel_metrics": survivor_metrics,
+                "train_L_gate_mean": epoch_measurements.get("train_L_gate_mean"),
+                "end_epoch_L_gate": gate_diagnostics["actual_L_gate"],
+                "clocks": clocks, "consumed_ledger": deepcopy(training_ledger),
+                "topology": gate_diagnostics,
+                "provenance": {"stage": deepcopy(stage_metadata)}}
+            if updated_best:
+                # v3 publishes one complete epoch-event atomically. It never
+                # exposes a best snapshot awaiting post-controller metadata.
+                run_history.save_checkpoint("best.pt", model=model, optimizer=optimizer,
+                    epoch=epoch_num, metrics=observed_epoch_metrics, scheduler_state=scheduler_state,
+                    extra_state={**best_checkpoint_extra_state, "epoch_event": epoch_event,
+                        **({"adaptive_lambda_state": controller_state,
+                            "adaptive_global_epoch": training_ledger["global_training_epoch"]}
+                           if controller_state is not None else {})})
+
         post_epoch_extra_metrics = {
+            "lambda_used": best_checkpoint_extra_state["model_lambda_coef"],
+            "lambda_next": _resolve_model_lambda_coef(model),
             "train_time_sec": float(train_time),
             "valid_time_sec": float(valid_time),
             "epoch_time_sec": float(perf_counter() - epoch_started_at),
             "model_lambda_coef": _resolve_model_lambda_coef(model),
             "gumbel_bypass_enabled": _resolve_model_gumbel_bypass(model),
+            "global_training_epoch": training_ledger["global_training_epoch"],
+            "search_epochs_consumed": training_ledger["search_epochs_consumed"],
+            "optimizer_updates": training_ledger["optimizer_updates"],
+            "consumed_training_examples": training_ledger["consumed_training_examples"],
+            **({"gate_regularization_diagnostics": gate_diagnostics,
+                "actual_L_gate": gate_diagnostics["actual_L_gate"]} if gate_diagnostics else {}),
+            **survivor_metrics,
             **controller_metrics,
         }
 
         if mlflow_logger is not None:
-            mlflow_logger.log_metrics(train_metrics, step=epoch_num)
-            mlflow_logger.log_metrics(valid_metrics, step=epoch_num)
+            # Per-channel selector metrics (log_channel_zero_probs=true) are kept
+            # in train_metrics/valid_metrics themselves (needed by
+            # cyclic_channel_pruning and written to history.csv/summary.json as
+            # before) but never pushed to MLflow — with hundreds of channels
+            # across a ResNet50/101, that's hundreds of near-static scalar
+            # graphs cluttering the MLflow UI for no benefit.
+            mlflow_logger.log_metrics(_filter_channel_metrics(train_metrics), step=epoch_num)
+            mlflow_logger.log_metrics(_filter_channel_metrics(valid_metrics), step=epoch_num)
             controller_numeric_metrics = {
                 key: value
                 for key, value in controller_metrics.items()
@@ -1630,8 +2147,23 @@ def train(model: nn.Module,
                     **controller_metrics,
                 },
                 scheduler_state=scheduler_state,
-                extra_state=post_epoch_extra_metrics,
+                extra_state={
+                    **post_epoch_extra_metrics,
+                    **({"epoch_event": epoch_event} if epoch_event is not None else {}),
+                    **({"adaptive_lambda_state": adaptive_lambda.state_dict(),
+                        "adaptive_global_epoch": adaptive_epoch_offset + epoch_num}
+                       if adaptive_lambda is not None else {}),
+                },
             )
+            if epoch_event is not None:
+                # Every evaluated epoch is available for best_feasible_compact.
+                # Byte-copy the atomic last snapshot: no repeated RNG sampling.
+                import shutil
+                target = run_history.checkpoints_dir / f"epoch_{epoch_num:04d}.pt"
+                temporary = target.with_suffix(".pt.tmp")
+                shutil.copyfile(run_history.checkpoints_dir / "last.pt", temporary)
+                temporary.replace(target)
+                run_history.last_epoch_event = deepcopy(epoch_event)
             run_history.log_epoch(
                 epoch_num,
                 train_metrics,
@@ -1650,7 +2182,7 @@ def train(model: nn.Module,
             )
 
         collapse_detected: CollapseDetected | None = None
-        if collapse_guard is not None and not adaptive_collapse_handled:
+        if collapse_guard is not None:
             try:
                 collapse_guard(
                     epoch_num,
@@ -1668,7 +2200,7 @@ def train(model: nn.Module,
 
         should_stop = False
         stop_message: str | None = None
-        if early_stopping is not None and not adaptive_collapse_handled:
+        if early_stopping is not None:
             should_stop = early_stopping.step(epoch_num, valid_metrics)
             if should_stop:
                 stop_message = (
@@ -1706,13 +2238,23 @@ def train(model: nn.Module,
         if stop_message is not None:
             print(stop_message)
 
+        if mlflow_logger is not None:
+            mlflow_logger.log_metrics(
+                {
+                    "train_time_sec": float(train_time),
+                    "valid_time_sec": float(valid_time),
+                    "epoch_time_sec": float(epoch_time),
+                },
+                step=epoch_num,
+            )
+
         metrics.train_metrics.reset()
         metrics.valid_metrics.reset()
         completed_epochs = epoch_num
 
         if should_stop:
             break
-        epoch_num = next_epoch_num
+        epoch_num += 1
 
     final_epoch = completed_epochs or total_epochs
     if batchnorm_recalibration is not None:
@@ -1754,7 +2296,9 @@ def train(model: nn.Module,
             )
             if mlflow_logger is not None:
                 mlflow_logger.log_metrics(
-                    _prefix_metric_keys(recalibrated_valid_metrics, "recalibrated"),
+                    _filter_channel_metrics(
+                        _prefix_metric_keys(recalibrated_valid_metrics, "recalibrated")
+                    ),
                     step=final_epoch,
                 )
         if run_history is not None:
@@ -1784,8 +2328,63 @@ def train(model: nn.Module,
                         "model_lambda_coef": _resolve_model_lambda_coef(model),
                         "gumbel_bypass_enabled": _resolve_model_gumbel_bypass(model),
                         **(adaptive_lambda.summary_state() if adaptive_lambda is not None else {}),
+                        **({"adaptive_lambda_state": adaptive_lambda.state_dict(),
+                            "adaptive_global_epoch": adaptive_epoch_offset + final_epoch}
+                           if adaptive_lambda is not None else {}),
                     },
                 )
+
+    if not bool(getattr(training_arguments, "evaluate_test", True)):
+        if run_history is not None:
+            run_history.save_summary(
+                final_train_metrics=last_train_metrics,
+                final_valid_metrics=last_valid_metrics,
+                test_metrics={},
+                stop_info=stop_info,
+            )
+        return {
+            "last_train_metrics": last_train_metrics,
+            "last_valid_metrics": last_valid_metrics,
+            "test_metrics": {},
+            "test_evaluation_disabled": True,
+            **({"adaptive_lambda": adaptive_lambda.summary_state()}
+               if adaptive_lambda is not None else {}),
+            **({"adaptive_lambda_state": adaptive_lambda.state_dict()}
+               if adaptive_lambda is not None else {}),
+            "training_ledger": deepcopy(training_ledger),
+            "num_epochs_executed": completed_epochs,
+            "full_train_time_sec": sum(
+                float(row.get("epoch_time_sec", 0.0) or 0.0)
+                for row in (run_history.history_records if run_history else [])
+            ),
+        }
+
+    test_checkpoint_epoch = final_epoch
+    if run_history is not None:
+        best_checkpoint_path = run_history.checkpoints_dir / "best.pt"
+        if not best_checkpoint_path.is_file():
+            raise FileNotFoundError(
+                "Cannot evaluate the best validation checkpoint because it was not "
+                f"created: {best_checkpoint_path}"
+            )
+        best_checkpoint = _load_model_checkpoint_for_evaluation(
+            model,
+            best_checkpoint_path,
+            device=device,
+            gate_mode_schedule=gate_mode_schedule,
+        )
+        test_checkpoint_epoch = int(best_checkpoint["epoch"])
+        runtime_metadata = dict(run_history.runtime_metadata)
+        best_checkpoint_hook = getattr(model, "on_best_checkpoint_loaded", None)
+        if callable(best_checkpoint_hook):
+            postprocessing_info = best_checkpoint_hook(run_dir=run_history.run_dir)
+            if isinstance(postprocessing_info, Mapping):
+                runtime_metadata["model_postprocessing"] = dict(postprocessing_info)
+        runtime_metadata["test_evaluation"] = {
+            "checkpoint": str(best_checkpoint_path.relative_to(run_history.run_dir)),
+            "checkpoint_epoch": test_checkpoint_epoch,
+        }
+        run_history.set_runtime_metadata(runtime_metadata)
 
     evaluate(
         model,
@@ -1794,15 +2393,15 @@ def train(model: nn.Module,
         device,
         total_epochs=final_epoch,
         stage="test",
-        epoch=final_epoch,
+        epoch=test_checkpoint_epoch,
         run_history=run_history,
         progress_context=progress_context,
     )
     test_metrics = metrics.test_metrics.compute()
     if mlflow_logger is not None:
         mlflow_logger.log_metrics(
-            test_metrics,
-            step=final_epoch,
+            _filter_channel_metrics(test_metrics),
+            step=test_checkpoint_epoch,
         )
         mlflow_logger.log_model(model, model_name="final_model")
     if run_history is not None:
@@ -1817,9 +2416,16 @@ def train(model: nn.Module,
         "last_train_metrics": last_train_metrics,
         "last_valid_metrics": last_valid_metrics,
         "test_metrics": dict(test_metrics),
+        "num_epochs_executed": completed_epochs,
+        "full_train_time_sec": sum(
+            float(record.get("epoch_time_sec", 0.0) or 0.0)
+            for record in (run_history.history_records if run_history is not None else [])
+        ),
     }
     if adaptive_lambda is not None:
         result["adaptive_lambda"] = adaptive_lambda.summary_state()
+        result["adaptive_lambda_state"] = adaptive_lambda.state_dict()
+    result["training_ledger"] = deepcopy(training_ledger)
     if recalibration_info is not None:
         result["batchnorm_recalibration"] = recalibration_info
     if stop_info is not None:
@@ -1893,9 +2499,21 @@ def log_training_metadata(
             "optimizer.num_gate_param_tensors": optimizer_build_info.num_gate_param_tensors,
             "optimizer.gate_weight_decay": optimizer_build_info.gate_weight_decay,
         })
+    if optimizer_build_info is not None and optimizer_build_info.pretrained_lr_scale is not None:
+        params.update({
+            "optimizer.pretrained_lr_scale": optimizer_build_info.pretrained_lr_scale,
+            "optimizer.num_pretrained_param_tensors": optimizer_build_info.num_pretrained_param_tensors,
+        })
     mlflow_logger.log_params({
         key: value for key, value in params.items() if value is not None
     })
+    mlflow_logger.log_metrics(
+        {
+            "model.total_parameters": float(total_params),
+            "model.trainable_parameters": float(trainable_params),
+        },
+        step=0,
+    )
 
 
 def log_run_artifacts(config: DictConfig, run_history: RunHistory, mlflow_logger: MLflowLogger | None) -> None:
@@ -1922,14 +2540,113 @@ def run_training(
     config: DictConfig,
     epoch_end_callback: EpochEndCallback | None = None,
     progress_context: ProgressContext | None = None,
+    model_initializer: ModelInitializer | None = None,
+    optimizer_initializer: OptimizerInitializer | None = None,
+    scheduler_initializer: SchedulerInitializer | None = None,
+    adaptive_lambda_state: Mapping[str, Any] | None = None,
+    adaptive_epoch_offset: int = 0,
+    adaptive_reference_by_epoch: Mapping[int, float] | None = None,
+    training_ledger: dict[str, Any] | None = None,
+    adaptive_rebase: Mapping[str, Any] | None = None,
+    runtime_initialized_callback: Callable | None = None,
+    exact_resume_checkpoint: Path | None = None,
 ) -> dict[str, Any]:
-    baseline_accuracy_reference = _ensure_adaptive_baseline_reference(
-        config,
-        progress_context=progress_context,
-    )
+    if ((optimizer_initializer is not None or scheduler_initializer is not None)
+            and exact_resume_checkpoint is not None):
+        raise ValueError(
+            "optimizer/scheduler initializers cannot be combined with exact_resume_checkpoint."
+        )
+    if (_adaptive_lambda_enabled(config.training_arguments)
+            and OmegaConf.select(config, "training_arguments.adaptive_lambda.control_mode") == "accuracy_only"
+            and adaptive_reference_by_epoch is None):
+        raise ValueError("accuracy_only requires an explicit immutable reference; automatic dense training is forbidden")
+    if adaptive_reference_by_epoch is not None:
+        if not _adaptive_lambda_enabled(config.training_arguments):
+            raise ValueError("External adaptive reference requires the adaptive controller enabled.")
+        if _resolve_baseline_history_root(config.training_arguments) is not None:
+            raise ValueError("External adaptive reference conflicts with baseline_history_dir.")
+        if not adaptive_reference_by_epoch or any(
+            int(epoch) < 1 or not math.isfinite(float(value)) or not 0 <= float(value) <= 1
+            for epoch, value in adaptive_reference_by_epoch.items()
+        ):
+            raise ValueError("External adaptive reference must contain finite epoch accuracies in [0, 1].")
+        # An explicitly supplied validation curve must never trigger hidden
+        # baseline training outside the caller's total epoch budget.
+        baseline_accuracy_reference = None
+    else:
+        baseline_accuracy_reference = _ensure_adaptive_baseline_reference(
+            config, progress_context=progress_context,
+        )
     resolved_seed = set_random_seed(getattr(config, "seed", None))
     device = resolve_device(config)
-    model = instantiate(config.model).to(device)
+
+    depgraph_pruning_cfg = getattr(config, "depgraph_pruning", None)
+    depgraph_pruning_enabled = (
+        depgraph_pruning_cfg is not None
+        and bool(getattr(depgraph_pruning_cfg, "enabled", False))
+    )
+
+    aig_static_pruning_cfg = getattr(config, "aig_static_pruning", None)
+    aig_static_pruning_enabled = (
+        aig_static_pruning_cfg is not None
+        and bool(getattr(aig_static_pruning_cfg, "enabled", False))
+    )
+
+    channel_pruning_cfg = getattr(config, "channel_pruning", None)
+    pruning_enabled = (
+        channel_pruning_cfg is not None
+        and bool(getattr(channel_pruning_cfg, "enabled", True))
+    )
+
+    apply_soft_channel_mask = False
+    if depgraph_pruning_enabled:
+        # DepGraph baseline: build a torch-pruning-pruned model from a plain
+        # trained checkpoint instead of instantiating the full model from config.
+        from net_complexity.models.depgraph_pruning import (
+            build_depgraph_pruned_model_from_config,
+        )
+        model = build_depgraph_pruned_model_from_config(config, depgraph_pruning_cfg, device=device)
+    elif aig_static_pruning_enabled:
+        # Classic-AIG static baseline: convert a trained aig_classic checkpoint
+        # into a genuinely static, structurally pruned model (see
+        # models/aig_static_pruning.py) instead of instantiating the full
+        # (dynamically gated) model from config.
+        from net_complexity.models.aig_static_pruning import (
+            build_static_aig_model_from_config,
+        )
+        model = build_static_aig_model_from_config(config, aig_static_pruning_cfg, device=device)
+    elif pruning_enabled and bool(getattr(channel_pruning_cfg, "structural", False)):
+        # Structural pruning: build a physically narrowed model from scratch
+        # instead of instantiating the full model from config.
+        from net_complexity.models.channel_pruning import (
+            build_structurally_pruned_model_from_config,
+        )
+        model = build_structurally_pruned_model_from_config(config, channel_pruning_cfg)
+    else:
+        # Standard path: instantiate from config. A cyclic weight initializer,
+        # when supplied, must run before the cumulative soft mask is re-applied:
+        # the previous checkpoint contains the previous cycle's channel_mask
+        # buffers and must not be allowed to undo newly committed drops.
+        model = instantiate(config.model)
+        apply_soft_channel_mask = pruning_enabled
+
+    if model_initializer is not None:
+        model_initializer(model)
+
+    if apply_soft_channel_mask:
+        from net_complexity.models.channel_pruning import apply_channel_mask_from_config
+        apply_channel_mask_from_config(model, channel_pruning_cfg)
+
+    layer_skipping_cfg = getattr(config, "layer_skipping", None)
+    if layer_skipping_cfg is not None and bool(getattr(layer_skipping_cfg, "enabled", True)):
+        from net_complexity.models.layer_skipping import apply_layer_skipping_from_config
+        apply_layer_skipping_from_config(model, layer_skipping_cfg)
+
+    total_params = sum(p.numel() for p in model.parameters())
+    trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    print(f"[model] Parameters: {total_params:,} total | {trainable_params:,} trainable")
+
+    model = model.to(device)
     lambda_warmup = _build_lambda_warmup(config.training_arguments)
     if lambda_warmup is not None and _adaptive_lambda_enabled(config.training_arguments):
         raise ValueError("adaptive_lambda and lambda_warmup cannot be enabled at the same time.")
@@ -1938,24 +2655,62 @@ def run_training(
     gate_mode_schedule = _build_gate_mode_schedule(config.training_arguments)
     if gate_mode_schedule is not None:
         gate_mode_schedule.apply_initial_state(model)
-    dataloaders = instantiate(config.dataloaders)
+    if not bool(getattr(config.training_arguments, "evaluate_test", True)):
+        # Fail closed for unsupported factories, rather than silently build test.
+        dataloaders = instantiate(config.dataloaders, include_test=False)
+    else:
+        dataloaders = instantiate(config.dataloaders)
     optimizer, optimizer_build_info = _build_optimizer(config, model)
+    optimizer_initialization = None
+    if optimizer_initializer is not None:
+        initialized = optimizer_initializer(model, optimizer)
+        optimizer_initialization = dict(initialized or {})
     scheduler_state = _build_scheduler(config, optimizer)
+    scheduler_initialization = None
+    if scheduler_initializer is not None:
+        initialized = scheduler_initializer(model, optimizer, scheduler_state)
+        scheduler_initialization = dict(initialized or {})
     metrics = prepare_metrics(instantiate(config.metrics))
     mlflow_logger = MLflowLogger(config) if _is_mlflow_enabled(config) else None
     run_history = RunHistory(config)
+    run_history.train_dataloader_generator = getattr(dataloaders.train_dataloader, "generator", None)
     runtime_snapshot = _assert_runtime_lambda_consistency(
         config,
         model,
         run_history,
         progress_context=progress_context,
     )
+    runtime_snapshot["measurement_conditions"] = {
+        "device": device,
+        "batch_size": OmegaConf.select(config, "dataloaders.batch_size"),
+        "precision": (
+            OmegaConf.select(config, "training_arguments.precision")
+            or OmegaConf.select(config, "precision")
+            or "fp32"
+        ),
+        "parallel_training": False,
+    }
+    runtime_snapshot["model_parameters"] = {
+        "total": int(total_params),
+        "trainable": int(trainable_params),
+    }
+    runtime_snapshot["model_initializer_applied"] = model_initializer is not None
+    runtime_snapshot["optimizer_initializer_applied"] = optimizer_initializer is not None
+    if optimizer_initialization is not None:
+        runtime_snapshot["optimizer_initialization"] = optimizer_initialization
+    runtime_snapshot["scheduler_initializer_applied"] = scheduler_initializer is not None
+    if scheduler_initialization is not None:
+        runtime_snapshot["scheduler_initialization"] = scheduler_initialization
     if baseline_accuracy_reference is not None:
         runtime_snapshot["adaptive_lambda_baseline"] = {
             "root_dir": str(baseline_accuracy_reference.root_dir),
             "history_path": str(baseline_accuracy_reference.history_path),
             "metric_name": baseline_accuracy_reference.metric_name,
             "num_epochs": len(baseline_accuracy_reference.accuracy_by_epoch),
+            "full_train_time_sec": baseline_accuracy_reference.full_train_time_sec,
+            "num_epochs_executed": baseline_accuracy_reference.num_epochs_executed,
+            "generated_for_current_run": baseline_accuracy_reference.generated_for_current_run,
+            "included_in_full_train_time": False,
         }
     run_history.set_runtime_metadata(runtime_snapshot)
     _log_runtime_debug_snapshot(runtime_snapshot)
@@ -1987,7 +2742,24 @@ def run_training(
             run_history=run_history,
             epoch_end_callback=epoch_end_callback,
             progress_context=progress_context,
+            adaptive_lambda_state=adaptive_lambda_state,
+            adaptive_epoch_offset=adaptive_epoch_offset,
+            adaptive_reference_by_epoch=adaptive_reference_by_epoch,
+            training_ledger=training_ledger,
+            adaptive_rebase=adaptive_rebase,
+            runtime_initialized_callback=runtime_initialized_callback,
+            exact_resume_checkpoint=exact_resume_checkpoint,
         )
+    except TrainingInterrupted as exc:
+        run_history.save_checkpoint(
+            "interrupted.pt", model=model, optimizer=optimizer,
+            epoch=exc.epoch, metrics={}, scheduler_state=scheduler_state,
+            extra_state={"status": "interrupted", "completed_epochs": exc.epoch - 1,
+                         "batches_in_partial_epoch": exc.batches,
+                         "consumed_ledger": deepcopy(getattr(run_history, "training_ledger", {})),
+                         "resume_status": "partial_epoch_exact_resume_unsupported"},
+        )
+        raise
     finally:
         log_run_artifacts(config, run_history, mlflow_logger)
         if mlflow_logger is not None:
@@ -2000,6 +2772,10 @@ def run_training(
         "best_metric_value": run_history.best_metric_value,
         "best_epoch": run_history.best_epoch,
         "seed": resolved_seed,
+        "model_parameters": {
+            "total": int(total_params),
+            "trainable": int(trainable_params),
+        },
     })
     if baseline_accuracy_reference is not None:
         result["adaptive_lambda_baseline"] = {
@@ -2007,5 +2783,9 @@ def run_training(
             "history_path": str(baseline_accuracy_reference.history_path),
             "metric_name": baseline_accuracy_reference.metric_name,
             "num_epochs": len(baseline_accuracy_reference.accuracy_by_epoch),
+            "full_train_time_sec": baseline_accuracy_reference.full_train_time_sec,
+            "num_epochs_executed": baseline_accuracy_reference.num_epochs_executed,
+            "generated_for_current_run": baseline_accuracy_reference.generated_for_current_run,
+            "included_in_full_train_time": False,
         }
     return result

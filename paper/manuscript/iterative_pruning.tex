@@ -1,0 +1,36 @@
+\subsection{Single-Pass and Iterative Composition}
+\label{sec:iterative-method}
+
+Both procedures apply Search, Checkpoint Selection and Recovery
+(Algorithms~\ref{alg:search-phase}--\ref{alg:recovery-phase}) in that order.
+The selection and recovery policies are independent of the architecture.
+Table~\ref{tab:method-hyperparameters} and
+Appendices~\ref{app:implementation-mobilenetv2}--\ref{app:implementation-resnet50}
+specify the policies used in each experiment.
+
+\paragraph{Single-pass pruning.}
+Start with $D=\varnothing$ and execute the three phases once.
+The reported one-shot ResNet configuration uses history-feasible
+selection over the second half of search, with fallback over the same
+window, and inherits selected search weights for recovery.
+The reported one-pass MobileNetV2 configuration instead uses final-score
+selection and restarts recovery from surviving ImageNet slices.
+Thus one pass does not prescribe a unique checkpoint-selection policy.
+
+\paragraph{Iterative pruning.}
+Start with $D=\varnothing$ and an empty recovery trajectory. At each cycle,
+run Search with a fresh network, gates, optimizer, scheduler and controller,
+masking $D$ permanently. Apply final-score selection to obtain additional
+removals $R$, update $D\gets D\cup R$, and run Recovery with restart.
+Append its best validation checkpoint to the trajectory. Stop after
+recovery if $R=\varnothing$, or after the maximum $N$ cycles.
+Return the trajectory; its last element is the final model.
+Only the disabled-channel set passes between phases and cycles:
+search weights do not initialize recovery, and recovery weights do not
+initialize the next search. MobileNetV2 reloads ImageNet weights, whereas
+ResNet starts from random weights. Setting $N=1$ gives the one-cycle
+variant of this procedure.
+
+Validation selects recovery checkpoints in both compositions. Under
+final-score selection it does not veto individual channel removals;
+under history-feasible selection it tests candidate masks before recovery.

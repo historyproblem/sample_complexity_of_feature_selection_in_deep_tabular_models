@@ -16,24 +16,12 @@ ACCURACY_METRIC_NAMES = (
     "valid_accuracy",
     "accuracy",
 )
-LOSS_METRIC_NAMES = (
-    "valid_loss",
-    "valid_ce_loss",
-    "loss",
-    "ce_loss",
-)
 ZERO_PROB_METRIC_NAMES = (
     "valid_average_zero_prob",
     "valid_zero_prob",
     "average_zero_prob",
     "zero_prob",
 )
-EXPECTED_ACTIVE_CHANNEL_METRIC_NAMES = (
-    "valid_expected_active_channels",
-    "expected_active_channels",
-)
-
-
 def _to_float(value: Any) -> float | None:
     if isinstance(value, torch.Tensor):
         if value.numel() == 1:
@@ -52,35 +40,6 @@ def _resolve_metric(metrics: Mapping[str, Any], names: tuple[str, ...]) -> tuple
         if value is not None:
             return name, value
     return None, None
-
-
-def _clone_to_cpu(value: Any) -> Any:
-    if isinstance(value, torch.Tensor):
-        return value.detach().cpu()
-    if isinstance(value, dict):
-        return {key: _clone_to_cpu(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_clone_to_cpu(item) for item in value]
-    if isinstance(value, tuple):
-        return tuple(_clone_to_cpu(item) for item in value)
-    return value
-
-
-def _move_optimizer_state_to_device(optimizer: torch.optim.Optimizer) -> None:
-    first_param = None
-    for param_group in optimizer.param_groups:
-        params = param_group.get("params", [])
-        if params:
-            first_param = params[0]
-            break
-    if first_param is None:
-        return
-
-    device = first_param.device
-    for state in optimizer.state.values():
-        for key, value in list(state.items()):
-            if isinstance(value, torch.Tensor):
-                state[key] = value.to(device=device)
 
 
 def _set_model_gumbel_open_bias(
@@ -267,29 +226,10 @@ class AdaptiveLogStepUpdate:
 
 
 @dataclass
-class AdaptiveLambdaCheckpoint:
-    epoch: int
-    lambda_coef: float
-    log_lambda: float
-    pruning_metric_name: str | None
-    pruning_metric_value: float | None
-    model_state_dict: dict[str, Any]
-    optimizer_state_dict: dict[str, Any]
-    scheduler_state_dict: dict[str, Any] | None
-    scheduler_step_count: int | None
-    scaler_state_dict: dict[str, Any] | None
-    controller_state: dict[str, Any]
-
-
-@dataclass
 class AdaptiveLambdaStepResult:
     action: str
     reason: str
     lambda_changed: bool
-    rolled_back: bool
-    resume_epoch: int | None
-    collapse_detected: bool
-    checkpoint_saved: bool
     metrics: dict[str, Any]
 
 
@@ -303,7 +243,7 @@ class AdaptiveLambdaController:
         update_every_epochs: int = 3,
         acc_window: int = 3,
         lambda_min: float = 1e-8,
-        lambda_max: float = 80.0,
+        lambda_max: float | None = 80.0,
         log_step_init: float = math.log(2.0),
         log_step_min: float = math.log(1.05),
         adaptive_log_step_enabled: bool = True,
@@ -314,21 +254,6 @@ class AdaptiveLambdaController:
         adaptive_log_step_max_epoch: int | None = None,
         soft_drop: float = 0.02,
         hard_drop: float = 0.05,
-        soft_step_shrink: float = 0.5,
-        hard_step_shrink: float = 0.25,
-        collapse_acc_threshold: float = 0.15,
-        collapse_loss_threshold: float = 2.15,
-        collapse_zero_prob_threshold: float = 0.90,
-        collapse_acc_drop_threshold: float = 0.40,
-        rollback_check_every_epochs: int = 1,
-        rollback_acc_drop_threshold: float = 0.20,
-        rollback_compare_epoch_lookback: int | None = None,
-        rollback_epoch_lookback: int = 20,
-        lambda_increase_cooldown_epochs: int = 10,
-        rollback_on_degradation: bool = True,
-        rollback_on_collapse: bool = True,
-        max_rollbacks: int = 6,
-        freeze_on_rollback_limit: bool = True,
         recovery_config: Mapping[str, Any] | None = None,
     ) -> None:
         if warmup_epochs < 0:
@@ -339,7 +264,7 @@ class AdaptiveLambdaController:
             raise ValueError("adaptive_lambda.acc_window must be >= 1.")
         if lambda_min <= 0.0:
             raise ValueError("adaptive_lambda.lambda_min must be > 0.")
-        if lambda_max < lambda_min:
+        if lambda_max is not None and lambda_max < lambda_min:
             raise ValueError("adaptive_lambda.lambda_max must be >= lambda_min.")
         if log_step_init <= 0.0:
             raise ValueError("adaptive_lambda.log_step_init must be > 0.")
@@ -360,33 +285,12 @@ class AdaptiveLambdaController:
             raise ValueError("adaptive_lambda.adaptive_log_step_max_epoch must be >= 0.")
         if soft_drop < 0.0 or hard_drop < 0.0:
             raise ValueError("adaptive_lambda soft/hard drops must be >= 0.")
-        if soft_step_shrink <= 0.0 or hard_step_shrink <= 0.0:
-            raise ValueError("adaptive_lambda step shrink factors must be > 0.")
-        if rollback_check_every_epochs <= 0:
-            raise ValueError("adaptive_lambda.rollback_check_every_epochs must be >= 1.")
-        if rollback_acc_drop_threshold < 0.0:
-            raise ValueError("adaptive_lambda.rollback_acc_drop_threshold must be >= 0.")
-        if rollback_compare_epoch_lookback is None:
-            rollback_compare_epoch_lookback = rollback_check_every_epochs
-        if rollback_compare_epoch_lookback <= 0:
-            raise ValueError("adaptive_lambda.rollback_compare_epoch_lookback must be >= 1.")
-        if rollback_epoch_lookback <= 0:
-            raise ValueError("adaptive_lambda.rollback_epoch_lookback must be >= 1.")
-        if rollback_epoch_lookback % rollback_check_every_epochs != 0:
-            raise ValueError(
-                "adaptive_lambda.rollback_epoch_lookback must be divisible by "
-                "adaptive_lambda.rollback_check_every_epochs."
-            )
-        if lambda_increase_cooldown_epochs < 0:
-            raise ValueError("adaptive_lambda.lambda_increase_cooldown_epochs must be >= 0.")
-        if max_rollbacks < 0:
-            raise ValueError("adaptive_lambda.max_rollbacks must be >= 0.")
 
         self.warmup_epochs = int(warmup_epochs)
         self.update_every_epochs = int(update_every_epochs)
         self.acc_window = int(acc_window)
         self.lambda_min = float(lambda_min)
-        self.lambda_max = float(lambda_max)
+        self.lambda_max = None if lambda_max is None else float(lambda_max)
         self.log_step_min = float(log_step_min)
         self.step = max(float(log_step_init), self.log_step_min)
         self.adaptive_log_step_enabled = bool(adaptive_log_step_enabled)
@@ -401,21 +305,6 @@ class AdaptiveLambdaController:
         )
         self.soft_drop = float(soft_drop)
         self.hard_drop = float(hard_drop)
-        self.soft_step_shrink = float(soft_step_shrink)
-        self.hard_step_shrink = float(hard_step_shrink)
-        self.collapse_acc_threshold = float(collapse_acc_threshold)
-        self.collapse_loss_threshold = float(collapse_loss_threshold)
-        self.collapse_zero_prob_threshold = float(collapse_zero_prob_threshold)
-        self.collapse_acc_drop_threshold = float(collapse_acc_drop_threshold)
-        self.rollback_check_every_epochs = int(rollback_check_every_epochs)
-        self.rollback_acc_drop_threshold = float(rollback_acc_drop_threshold)
-        self.rollback_compare_epoch_lookback = int(rollback_compare_epoch_lookback)
-        self.rollback_epoch_lookback = int(rollback_epoch_lookback)
-        self.lambda_increase_cooldown_epochs = int(lambda_increase_cooldown_epochs)
-        self.rollback_on_degradation = bool(rollback_on_degradation)
-        self.rollback_on_collapse = bool(rollback_on_collapse)
-        self.max_rollbacks = int(max_rollbacks)
-        self.freeze_on_rollback_limit = bool(freeze_on_rollback_limit)
         self.recovery_config = AdaptiveLambdaRecoveryConfig.from_mapping(recovery_config)
 
         initial_lambda = self._clamp_lambda(float(initial_lambda_coef))
@@ -430,12 +319,8 @@ class AdaptiveLambdaController:
             else {}
         )
         self.best_val_acc: float | None = None
-        self.previous_valid_acc: float | None = None
         self.observed_accuracy_by_epoch: dict[int, float] = {}
         self.observed_zero_prob_by_epoch: dict[int, float] = {}
-        self.rollback_count = 0
-        self.frozen = False
-        self.lambda_increase_cooldown_remaining = 0
         self.recovery_active = False
         self.recovery_epochs_left = 0
         self.recovery_start_epoch: int | None = None
@@ -450,13 +335,6 @@ class AdaptiveLambdaController:
         self.recovery_first_start_active_ratio: float | None = None
         self.recovery_last_active_ratio: float | None = None
         self.recovery_best_acc_after_recovery: float | None = None
-        self.latest_safe_checkpoint: AdaptiveLambdaCheckpoint | None = None
-        self.best_sparse_safe_checkpoint: AdaptiveLambdaCheckpoint | None = None
-        self.rollback_checkpoints_by_epoch: dict[int, AdaptiveLambdaCheckpoint] = {}
-        self.latest_safe_epoch: int | None = None
-        self.latest_safe_lambda: float | None = None
-        self.best_sparse_safe_epoch: int | None = None
-        self.best_sparse_safe_lambda: float | None = None
         self.log_step_boost_level = 0
         self.previous_control_zero_prob: float | None = None
         self.previous_control_epoch: int | None = None
@@ -469,6 +347,72 @@ class AdaptiveLambdaController:
         )
         self.last_action = "hold"
         self.last_reason = "initialized"
+        self.last_epoch = 0
+        # The initial lambda is intentionally not part of the configuration:
+        # a stage handoff can instantiate the model with the persisted lambda.
+        self._configuration = {
+            name: deepcopy(getattr(self, name))
+            for name in (
+                "warmup_epochs", "update_every_epochs", "acc_window", "lambda_min",
+                "lambda_max", "log_step_min", "adaptive_log_step_enabled",
+                "prune_rate_low_per_epoch", "prune_rate_high_per_epoch",
+                "log_step_boost_factor", "log_step_max_boost_level",
+                "adaptive_log_step_max_epoch", "soft_drop", "hard_drop",
+                "reference_accuracy_by_epoch",
+            )
+        }
+        self._configuration["log_step_init"] = float(log_step_init)
+        self._configuration["recovery_config"] = self.recovery_config.as_dict()
+
+    def state_dict(self) -> dict[str, Any]:
+        """Complete, weights_only-safe controller state, not just log metrics."""
+        runtime = {
+            name: list(value) if isinstance(value, deque) else deepcopy(value)
+            for name, value in vars(self).items()
+            if name not in self._configuration and name not in {"_configuration", "recovery_config"}
+        }
+        return {"version": 1, "config": deepcopy(self._configuration), "runtime": runtime}
+
+    def load_state_dict(self, state: Mapping[str, Any]) -> None:
+        """Restore only a compatible controller, failing closed on partial state."""
+        if set(state) != {"version", "config", "runtime"} or state["version"] != 1:
+            raise ValueError("Unsupported adaptive lambda state format/version.")
+        if state["config"] != self._configuration:
+            raise ValueError("Adaptive lambda handoff configuration/reference mismatch.")
+        runtime = deepcopy(state["runtime"])
+        expected = self.state_dict()["runtime"]
+        if not isinstance(runtime, dict) or set(runtime) != set(expected):
+            raise ValueError("Incomplete adaptive lambda runtime state.")
+
+        def validate_plain(value: Any) -> None:
+            if value is None or isinstance(value, (bool, str)):
+                return
+            if isinstance(value, (int, float)) and math.isfinite(value):
+                return
+            if isinstance(value, list):
+                for item in value:
+                    validate_plain(item)
+                return
+            if isinstance(value, dict) and all(isinstance(key, (int, str)) for key in value):
+                for item in value.values():
+                    validate_plain(item)
+                return
+            raise ValueError("Adaptive lambda state must contain finite Python primitives only.")
+
+        validate_plain(runtime)
+        history = runtime["acc_history"]
+        if not isinstance(history, list) or len(history) > self.acc_window:
+            raise ValueError("Invalid adaptive lambda accuracy window.")
+        if not isinstance(runtime["last_epoch"], int) or runtime["last_epoch"] < 0:
+            raise ValueError("Invalid adaptive lambda last epoch.")
+        if not 0 <= runtime["log_step_boost_level"] <= self.log_step_max_boost_level:
+            raise ValueError("Invalid adaptive lambda boost level.")
+        if runtime["step"] < self.log_step_min:
+            raise ValueError("Invalid adaptive lambda log step.")
+        if abs(self._clamp_log_lambda(runtime["log_lambda"]) - runtime["log_lambda"]) > 1e-10:
+            raise ValueError("Adaptive lambda state is outside configured bounds.")
+        for name, value in runtime.items():
+            setattr(self, name, deque(value, maxlen=self.acc_window) if name == "acc_history" else value)
 
     @property
     def lambda_coef(self) -> float:
@@ -481,7 +425,7 @@ class AdaptiveLambdaController:
         apply_lambda: LambdaApplier,
     ) -> None:
         apply_lambda(model, self.lambda_coef)
-        self._apply_recovery_open_bias(model, 0.0)
+        self._apply_recovery_open_bias(model, self.recovery_open_bias if self.recovery_active else 0.0)
         print(
             "Adaptive lambda initialized"
             f" | lambda_coef={self.lambda_coef:.12g}"
@@ -499,18 +443,13 @@ class AdaptiveLambdaController:
         *,
         epoch: int,
         model: nn.Module,
-        optimizer: torch.optim.Optimizer,
         valid_metrics: Mapping[str, Any],
-        scheduler_state: Any = None,
-        scaler: Any = None,
         apply_lambda: LambdaApplier,
     ) -> AdaptiveLambdaStepResult:
         epoch = int(epoch)
-        current_lambda_before = self.lambda_coef
-        previous_valid_acc = self.previous_valid_acc
+        self.last_epoch = epoch
 
         _, valid_acc = _resolve_metric(valid_metrics, ACCURACY_METRIC_NAMES)
-        _, valid_loss = _resolve_metric(valid_metrics, LOSS_METRIC_NAMES)
         _, valid_zero_prob = _resolve_metric(valid_metrics, ZERO_PROB_METRIC_NAMES)
 
         if valid_acc is not None:
@@ -537,168 +476,89 @@ class AdaptiveLambdaController:
         action = "hold"
         reason = "waiting_for_next_update"
         lambda_changed = False
-        rolled_back = False
-        resume_epoch = None
-        collapse_detected = False
-
-        rollback_result = self._maybe_rollback_on_recent_acc_drop(
-            epoch=epoch,
-            model=model,
-            optimizer=optimizer,
-            scheduler_state=scheduler_state,
-            scaler=scaler,
-            valid_acc=valid_acc,
-            apply_lambda=apply_lambda,
-        )
-        checkpoint_saved = False
-        if rollback_result is not None:
-            action, reason, lambda_changed, resume_epoch = rollback_result
-            rolled_back = True
-        else:
-            checkpoint_saved = self._maybe_save_safe_checkpoint(
-                epoch=epoch,
-                model=model,
-                optimizer=optimizer,
-                valid_metrics=valid_metrics,
-                scheduler_state=scheduler_state,
-                scaler=scaler,
-                min_allowed_acc=min_allowed_acc,
-                acc_ma=acc_ma,
-                current_lambda=current_lambda_before,
-            )
 
         recovery_update = self._update_recovery(
             epoch=epoch,
             model=model,
             valid_acc=valid_acc,
             valid_zero_prob=valid_zero_prob,
-            hard_rollback_active=(
-                rolled_back
-                or self.frozen
-                or self.lambda_increase_cooldown_remaining > 0
-            ),
         )
 
-        if rolled_back:
-            pass
-        elif epoch <= self.warmup_epochs:
+        if epoch <= self.warmup_epochs:
             action = "warmup"
             reason = f"epoch={epoch} <= warmup_epochs={self.warmup_epochs}"
-        elif self.frozen:
-            action = "hold"
-            reason = "adaptive_lambda_frozen"
-        else:
-            collapse_reason = self._detect_collapse(
-                valid_acc=valid_acc,
-                valid_loss=valid_loss,
-                valid_zero_prob=valid_zero_prob,
-                previous_valid_acc=previous_valid_acc,
-            )
-            if collapse_reason is not None:
-                collapse_detected = True
-                # Temporarily keep training state intact on collapse instead of restoring a safe checkpoint.
-                action = "collapse_continue"
-                if self.latest_safe_checkpoint is None:
-                    reason = f"collapse_without_safe_checkpoint ({collapse_reason})"
-                else:
-                    reason = f"collapse_detected_but_rollback_disabled_temporarily ({collapse_reason})"
-            elif self._should_update(epoch):
-                if acc_ma is None or min_allowed_acc is None or hard_min_allowed_acc is None:
-                    action = "hold"
-                    reason = "missing_accuracy_feedback"
-                elif acc_ma >= min_allowed_acc:
-                    step_update = self._update_adaptive_log_step(
-                        epoch=epoch,
-                        valid_zero_prob=valid_zero_prob,
-                        acc_ok=True,
-                    )
-                    effective_log_step = step_update.effective_log_step
-                    if recovery_update.block_lambda_increase:
-                        action = "recovery_blocked_lambda_increase"
-                        reason = (
-                            f"acc_ma={acc_ma:.4f} >= min_allowed_acc={min_allowed_acc:.4f}; "
-                            "lambda increase blocked by recovery"
-                        )
-                    elif self.lambda_increase_cooldown_remaining > 0:
-                        action = "hold"
-                        reason = (
-                            f"acc_ma={acc_ma:.4f} >= min_allowed_acc={min_allowed_acc:.4f}; "
-                            "lambda increase blocked by rollback cooldown"
-                            f" ({self.lambda_increase_cooldown_remaining} epochs remaining)"
-                        )
-                    else:
-                        old_lambda = self.lambda_coef
-                        self.log_lambda = self._clamp_log_lambda(
-                            self.log_lambda + effective_log_step
-                        )
-                        new_lambda = self.lambda_coef
-                        apply_lambda(model, new_lambda)
-                        lambda_changed = abs(new_lambda - old_lambda) > 1e-12
-                        action = "increase_lambda"
-                        reason = (
-                            f"acc_ma={acc_ma:.4f} >= min_allowed_acc={min_allowed_acc:.4f}; "
-                            f"lambda {old_lambda:.6g}->{new_lambda:.6g}; "
-                            f"effective_log_step={effective_log_step:.6g}"
-                        )
-                        if lambda_changed:
-                            self._print_action(epoch, action, reason)
-                elif acc_ma >= hard_min_allowed_acc:
-                    self._update_adaptive_log_step(
-                        epoch=epoch,
-                        valid_zero_prob=valid_zero_prob,
-                        acc_ok=False,
-                    )
-                    action = "hold"
+        elif self._should_update(epoch):
+            if acc_ma is None or min_allowed_acc is None or hard_min_allowed_acc is None:
+                action = "hold"
+                reason = "missing_accuracy_feedback"
+            elif acc_ma >= min_allowed_acc:
+                step_update = self._update_adaptive_log_step(
+                    epoch=epoch,
+                    valid_zero_prob=valid_zero_prob,
+                    acc_ok=True,
+                )
+                effective_log_step = step_update.effective_log_step
+                if recovery_update.block_lambda_increase:
+                    action = "recovery_blocked_lambda_increase"
                     reason = (
-                        f"hard_min_allowed_acc={hard_min_allowed_acc:.4f} <= "
-                        f"acc_ma={acc_ma:.4f} < min_allowed_acc={min_allowed_acc:.4f}; "
-                        "lambda unchanged"
+                        f"acc_ma={acc_ma:.4f} >= min_allowed_acc={min_allowed_acc:.4f}; "
+                        "lambda increase blocked by recovery"
                     )
                 else:
-                    step_update = self._update_adaptive_log_step(
-                        epoch=epoch,
-                        valid_zero_prob=valid_zero_prob,
-                        acc_ok=False,
-                    )
-                    effective_log_step = step_update.effective_log_step
                     old_lambda = self.lambda_coef
                     self.log_lambda = self._clamp_log_lambda(
-                        self.log_lambda - effective_log_step
+                        self.log_lambda + effective_log_step
                     )
                     new_lambda = self.lambda_coef
                     apply_lambda(model, new_lambda)
                     lambda_changed = abs(new_lambda - old_lambda) > 1e-12
-                    action = "decrease_lambda"
+                    action = "increase_lambda"
                     reason = (
-                        f"acc_ma={acc_ma:.4f} < hard_min_allowed_acc={hard_min_allowed_acc:.4f}; "
+                        f"acc_ma={acc_ma:.4f} >= min_allowed_acc={min_allowed_acc:.4f}; "
                         f"lambda {old_lambda:.6g}->{new_lambda:.6g}; "
                         f"effective_log_step={effective_log_step:.6g}"
                     )
                     if lambda_changed:
                         self._print_action(epoch, action, reason)
+            elif acc_ma >= hard_min_allowed_acc:
+                self._update_adaptive_log_step(
+                    epoch=epoch,
+                    valid_zero_prob=valid_zero_prob,
+                    acc_ok=False,
+                )
+                action = "hold"
+                reason = (
+                    f"hard_min_allowed_acc={hard_min_allowed_acc:.4f} <= "
+                    f"acc_ma={acc_ma:.4f} < min_allowed_acc={min_allowed_acc:.4f}; "
+                    "lambda unchanged"
+                )
+            else:
+                step_update = self._update_adaptive_log_step(
+                    epoch=epoch,
+                    valid_zero_prob=valid_zero_prob,
+                    acc_ok=False,
+                )
+                effective_log_step = step_update.effective_log_step
+                old_lambda = self.lambda_coef
+                self.log_lambda = self._clamp_log_lambda(
+                    self.log_lambda - effective_log_step
+                )
+                new_lambda = self.lambda_coef
+                apply_lambda(model, new_lambda)
+                lambda_changed = abs(new_lambda - old_lambda) > 1e-12
+                action = "decrease_lambda"
+                reason = (
+                    f"acc_ma={acc_ma:.4f} < hard_min_allowed_acc={hard_min_allowed_acc:.4f}; "
+                    f"lambda {old_lambda:.6g}->{new_lambda:.6g}; "
+                    f"effective_log_step={effective_log_step:.6g}"
+                )
+                if lambda_changed:
+                    self._print_action(epoch, action, reason)
 
-        if not rolled_back and valid_acc is not None:
-            self.previous_valid_acc = valid_acc
-        if not rolled_back and self.lambda_increase_cooldown_remaining > 0:
-            self.lambda_increase_cooldown_remaining = max(
-                0,
-                self.lambda_increase_cooldown_remaining - 1,
-            )
-        if not rolled_back:
-            self._maybe_reset_adaptive_log_step_after_max_epoch(epoch=epoch)
+        self._maybe_reset_adaptive_log_step_after_max_epoch(epoch=epoch)
 
         self.last_action = action
         self.last_reason = reason
-        if not rolled_back:
-            self._maybe_store_rollback_checkpoint(
-                epoch=epoch,
-                model=model,
-                optimizer=optimizer,
-                valid_metrics=valid_metrics,
-                scheduler_state=scheduler_state,
-                scaler=scaler,
-                current_lambda=self.lambda_coef,
-            )
         metrics = self._build_epoch_metrics(
             action=action,
             reason=reason,
@@ -713,25 +573,10 @@ class AdaptiveLambdaController:
             action=action,
             reason=reason,
             lambda_changed=lambda_changed,
-            rolled_back=rolled_back,
-            resume_epoch=resume_epoch,
-            collapse_detected=collapse_detected,
-            checkpoint_saved=checkpoint_saved,
             metrics=metrics,
         )
 
     def summary_state(self) -> dict[str, Any]:
-        latest_safe_metric_name = None
-        latest_safe_metric_value = None
-        if self.latest_safe_checkpoint is not None:
-            latest_safe_metric_name = self.latest_safe_checkpoint.pruning_metric_name
-            latest_safe_metric_value = self.latest_safe_checkpoint.pruning_metric_value
-
-        best_sparse_metric_name = None
-        best_sparse_metric_value = None
-        if self.best_sparse_safe_checkpoint is not None:
-            best_sparse_metric_name = self.best_sparse_safe_checkpoint.pruning_metric_name
-            best_sparse_metric_value = self.best_sparse_safe_checkpoint.pruning_metric_value
         recovery_final_active_delta = (
             None
             if self.recovery_first_start_active_ratio is None or self.recovery_last_active_ratio is None
@@ -750,14 +595,6 @@ class AdaptiveLambdaController:
             "adaptive_log_step_max_epoch": self.adaptive_log_step_max_epoch,
             "adaptive_lambda_action": self.last_action,
             "adaptive_lambda_reason": self.last_reason,
-            "adaptive_lambda_rollbacks": self.rollback_count,
-            "rollback_check_every_epochs": self.rollback_check_every_epochs,
-            "rollback_acc_drop_threshold": self.rollback_acc_drop_threshold,
-            "rollback_compare_epoch_lookback": self.rollback_compare_epoch_lookback,
-            "rollback_epoch_lookback": self.rollback_epoch_lookback,
-            "rollback_on_degradation": self.rollback_on_degradation,
-            "lambda_increase_cooldown_epochs": self.lambda_increase_cooldown_epochs,
-            "lambda_increase_cooldown_remaining": self.lambda_increase_cooldown_remaining,
             "reference_source": (
                 "baseline_history"
                 if self.reference_accuracy_by_epoch
@@ -765,15 +602,6 @@ class AdaptiveLambdaController:
             ),
             "reference_num_epochs": len(self.reference_accuracy_by_epoch),
             "best_val_acc": self.best_val_acc,
-            "latest_safe_epoch": self.latest_safe_epoch,
-            "latest_safe_lambda": self.latest_safe_lambda,
-            "latest_safe_pruning_metric_name": latest_safe_metric_name,
-            "latest_safe_pruning_metric_value": latest_safe_metric_value,
-            "best_sparse_safe_epoch": self.best_sparse_safe_epoch,
-            "best_sparse_safe_lambda": self.best_sparse_safe_lambda,
-            "best_sparse_safe_pruning_metric_name": best_sparse_metric_name,
-            "best_sparse_safe_pruning_metric_value": best_sparse_metric_value,
-            "frozen": self.frozen,
             "recovery_num_attempts": self.recovery_attempts,
             "recovery_total_epochs": self.recovery_total_epochs,
             "recovery_was_used": self.recovery_attempts > 0,
@@ -801,18 +629,26 @@ class AdaptiveLambdaController:
         return int(resolved_epoch), float(self.reference_accuracy_by_epoch[resolved_epoch])
 
     def _clamp_lambda(self, value: float) -> float:
-        return float(min(max(value, self.lambda_min), self.lambda_max))
+        clamped = max(float(value), self.lambda_min)
+        if self.lambda_max is not None:
+            clamped = min(clamped, self.lambda_max)
+        return float(clamped)
 
     def _clamp_log_lambda(self, value: float) -> float:
-        return math.log(self._clamp_lambda(math.exp(float(value))))
+        log_value = float(value)
+        log_min = math.log(self.lambda_min)
+        if log_value < log_min:
+            return log_min
+        if self.lambda_max is not None:
+            log_max = math.log(self.lambda_max)
+            if log_value > log_max:
+                return log_max
+        return log_value
 
     def _should_update(self, epoch: int) -> bool:
         if epoch <= self.warmup_epochs:
             return False
         return (epoch - self.warmup_epochs) % self.update_every_epochs == 0
-
-    def _should_check_rollback(self, epoch: int) -> bool:
-        return epoch % self.rollback_check_every_epochs == 0
 
     def _adaptive_log_step_is_after_max_epoch(self, epoch: int) -> bool:
         return (
@@ -935,7 +771,11 @@ class AdaptiveLambdaController:
             self.log_step_boost_level = 0
             step_action = "step_reset_target_pruning"
         else:
-            step_action = "step_keep_fast_pruning_no_new_logic"
+            # Acceleration is only useful while closure is too slow. Discard
+            # stale boost before this update when closure overshoots the target;
+            # the accuracy policy still decides lambda's direction at base step.
+            self.log_step_boost_level = 0
+            step_action = "step_reset_fast_pruning"
 
         self._store_control_zero_prob(epoch=epoch, valid_zero_prob=valid_zero_prob)
         return self._set_log_step_update_state(
@@ -1021,7 +861,6 @@ class AdaptiveLambdaController:
         model: nn.Module,
         valid_acc: float | None,
         valid_zero_prob: float | None,
-        hard_rollback_active: bool,
     ) -> RecoveryUpdate:
         cfg = self.recovery_config
         acc_delta_over_window = self._resolve_window_delta(
@@ -1043,27 +882,6 @@ class AdaptiveLambdaController:
         action = "none"
         reason = "recovery_not_triggered"
         block_lambda_increase = False
-
-        if hard_rollback_active:
-            if self.recovery_active or self.recovery_open_bias > 0.0:
-                self.recovery_active = False
-                self.recovery_epochs_left = 0
-                self._apply_recovery_open_bias(model, 0.0)
-            self.recovery_condition_epochs = 0
-            action = "blocked_by_rollback"
-            reason = "hard rollback or rollback-freeze has priority"
-            return RecoveryUpdate(
-                metrics=self._build_recovery_metrics(
-                    model=model,
-                    action=action,
-                    reason=reason,
-                    valid_acc=valid_acc,
-                    valid_zero_prob=valid_zero_prob,
-                    acc_delta_over_window=acc_delta_over_window,
-                    zero_delta_over_window=zero_delta_over_window,
-                ),
-                block_lambda_increase=False,
-            )
 
         if not cfg.enabled:
             if self.recovery_open_bias > 0.0:
@@ -1300,392 +1118,6 @@ class AdaptiveLambdaController:
             block_lambda_increase=cfg.freeze_lambda_increase,
         )
 
-    def _detect_collapse(
-        self,
-        *,
-        valid_acc: float | None,
-        valid_loss: float | None,
-        valid_zero_prob: float | None,
-        previous_valid_acc: float | None,
-    ) -> str | None:
-        if valid_acc is not None and valid_acc < self.collapse_acc_threshold:
-            return (
-                f"valid_acc={valid_acc:.4f} < "
-                f"collapse_acc_threshold={self.collapse_acc_threshold:.4f}"
-            )
-        if (
-            valid_loss is not None
-            and valid_zero_prob is not None
-            and valid_loss > self.collapse_loss_threshold
-            and valid_zero_prob > self.collapse_zero_prob_threshold
-        ):
-            return (
-                f"valid_loss={valid_loss:.4f} > {self.collapse_loss_threshold:.4f}"
-                f" and valid_zero_prob={valid_zero_prob:.4f} > {self.collapse_zero_prob_threshold:.4f}"
-            )
-        if (
-            previous_valid_acc is not None
-            and valid_acc is not None
-            and previous_valid_acc - valid_acc >= self.collapse_acc_drop_threshold
-        ):
-            return (
-                f"previous_valid_acc-valid_acc={previous_valid_acc - valid_acc:.4f}"
-                f" >= {self.collapse_acc_drop_threshold:.4f}"
-            )
-        return None
-
-    def _controller_state_snapshot(self) -> dict[str, Any]:
-        return {
-            "acc_history": list(self.acc_history),
-            "previous_valid_acc": self.previous_valid_acc,
-            "best_val_acc": self.best_val_acc,
-            "step": self.step,
-            "log_step_boost_level": self.log_step_boost_level,
-            "previous_control_zero_prob": self.previous_control_zero_prob,
-            "previous_control_epoch": self.previous_control_epoch,
-            "observed_accuracy_by_epoch": dict(self.observed_accuracy_by_epoch),
-            "observed_zero_prob_by_epoch": dict(self.observed_zero_prob_by_epoch),
-            "lambda_increase_cooldown_remaining": self.lambda_increase_cooldown_remaining,
-        }
-
-    def _capture_checkpoint(
-        self,
-        *,
-        epoch: int,
-        model: nn.Module,
-        optimizer: torch.optim.Optimizer,
-        valid_metrics: Mapping[str, Any],
-        scheduler_state: Any,
-        scaler: Any,
-        current_lambda: float,
-    ) -> AdaptiveLambdaCheckpoint:
-        pruning_metric_name, pruning_metric_value = self._resolve_pruning_metric(valid_metrics)
-        scheduler_state_dict = None
-        scheduler_step_count = None
-        if scheduler_state is not None and getattr(scheduler_state, "scheduler", None) is not None:
-            scheduler_state_dict = _clone_to_cpu(deepcopy(scheduler_state.scheduler.state_dict()))
-            scheduler_step_count = int(getattr(scheduler_state, "step_count", 0))
-
-        scaler_state_dict = None
-        if scaler is not None and hasattr(scaler, "state_dict"):
-            scaler_state_dict = _clone_to_cpu(deepcopy(scaler.state_dict()))
-
-        return AdaptiveLambdaCheckpoint(
-            epoch=int(epoch),
-            lambda_coef=float(current_lambda),
-            log_lambda=float(self.log_lambda),
-            pruning_metric_name=pruning_metric_name,
-            pruning_metric_value=pruning_metric_value,
-            model_state_dict=_clone_to_cpu(deepcopy(model.state_dict())),
-            optimizer_state_dict=_clone_to_cpu(deepcopy(optimizer.state_dict())),
-            scheduler_state_dict=scheduler_state_dict,
-            scheduler_step_count=scheduler_step_count,
-            scaler_state_dict=scaler_state_dict,
-            controller_state=self._controller_state_snapshot(),
-        )
-
-    def _resolve_pruning_metric(self, valid_metrics: Mapping[str, Any]) -> tuple[str | None, float | None]:
-        metric_name, metric_value = _resolve_metric(valid_metrics, EXPECTED_ACTIVE_CHANNEL_METRIC_NAMES)
-        if metric_value is not None:
-            return metric_name, metric_value
-        return _resolve_metric(valid_metrics, ZERO_PROB_METRIC_NAMES)
-
-    def _maybe_save_safe_checkpoint(
-        self,
-        *,
-        epoch: int,
-        model: nn.Module,
-        optimizer: torch.optim.Optimizer,
-        valid_metrics: Mapping[str, Any],
-        scheduler_state: Any,
-        scaler: Any,
-        min_allowed_acc: float | None,
-        acc_ma: float | None,
-        current_lambda: float,
-    ) -> bool:
-        if min_allowed_acc is None or acc_ma is None or acc_ma < min_allowed_acc:
-            return False
-
-        checkpoint = self._capture_checkpoint(
-            epoch=epoch,
-            model=model,
-            optimizer=optimizer,
-            valid_metrics=valid_metrics,
-            scheduler_state=scheduler_state,
-            scaler=scaler,
-            current_lambda=current_lambda,
-        )
-        self.latest_safe_checkpoint = checkpoint
-        self.latest_safe_epoch = checkpoint.epoch
-        self.latest_safe_lambda = checkpoint.lambda_coef
-
-        if self._is_better_sparse_checkpoint(checkpoint, self.best_sparse_safe_checkpoint):
-            self.best_sparse_safe_checkpoint = checkpoint
-            self.best_sparse_safe_epoch = checkpoint.epoch
-            self.best_sparse_safe_lambda = checkpoint.lambda_coef
-        return True
-
-    def _is_better_sparse_checkpoint(
-        self,
-        candidate: AdaptiveLambdaCheckpoint,
-        current_best: AdaptiveLambdaCheckpoint | None,
-    ) -> bool:
-        if current_best is None:
-            return True
-
-        candidate_name = candidate.pruning_metric_name
-        current_name = current_best.pruning_metric_name
-        candidate_value = candidate.pruning_metric_value
-        current_value = current_best.pruning_metric_value
-
-        if candidate_name in EXPECTED_ACTIVE_CHANNEL_METRIC_NAMES:
-            if current_name not in EXPECTED_ACTIVE_CHANNEL_METRIC_NAMES:
-                return True
-            if current_value is None or candidate_value is None:
-                return current_best.epoch < candidate.epoch
-            return float(candidate_value) < float(current_value)
-
-        if current_name in EXPECTED_ACTIVE_CHANNEL_METRIC_NAMES:
-            return False
-
-        if candidate_value is None:
-            return False
-        if current_value is None:
-            return True
-        return float(candidate_value) > float(current_value)
-
-    def _restore_checkpoint(
-        self,
-        checkpoint: AdaptiveLambdaCheckpoint,
-        *,
-        model: nn.Module,
-        optimizer: torch.optim.Optimizer,
-        scheduler_state: Any,
-        scaler: Any,
-        apply_lambda: LambdaApplier,
-    ) -> None:
-        model.load_state_dict(checkpoint.model_state_dict)
-        optimizer.load_state_dict(checkpoint.optimizer_state_dict)
-        _move_optimizer_state_to_device(optimizer)
-
-        if (
-            scheduler_state is not None
-            and getattr(scheduler_state, "scheduler", None) is not None
-            and checkpoint.scheduler_state_dict is not None
-        ):
-            scheduler_state.scheduler.load_state_dict(checkpoint.scheduler_state_dict)
-            if checkpoint.scheduler_step_count is not None:
-                scheduler_state.step_count = int(checkpoint.scheduler_step_count)
-
-        if scaler is not None and checkpoint.scaler_state_dict is not None and hasattr(scaler, "load_state_dict"):
-            scaler.load_state_dict(checkpoint.scaler_state_dict)
-
-        self.log_lambda = float(checkpoint.log_lambda)
-        apply_lambda(model, checkpoint.lambda_coef)
-
-        snapshot = checkpoint.controller_state
-        self.acc_history = deque(
-            [float(value) for value in snapshot.get("acc_history", [])],
-            maxlen=self.acc_window,
-        )
-        self.previous_valid_acc = _to_float(snapshot.get("previous_valid_acc"))
-        checkpoint_best_val_acc = _to_float(snapshot.get("best_val_acc"))
-        checkpoint_step = _to_float(snapshot.get("step"))
-        if checkpoint_step is not None:
-            self.step = max(float(checkpoint_step), self.log_step_min)
-        restored_log_step_boost_level = snapshot.get("log_step_boost_level")
-        if restored_log_step_boost_level is None:
-            self.log_step_boost_level = 0
-        else:
-            self.log_step_boost_level = min(
-                max(0, int(restored_log_step_boost_level)),
-                self.log_step_max_boost_level,
-            )
-        self.previous_control_zero_prob = _to_float(
-            snapshot.get("previous_control_zero_prob")
-        )
-        restored_previous_control_epoch = snapshot.get("previous_control_epoch")
-        self.previous_control_epoch = (
-            None
-            if restored_previous_control_epoch is None
-            else int(restored_previous_control_epoch)
-        )
-        restored_accuracy_by_epoch = snapshot.get("observed_accuracy_by_epoch", {})
-        self.observed_accuracy_by_epoch = {
-            int(epoch): float(value)
-            for epoch, value in dict(restored_accuracy_by_epoch).items()
-        }
-        restored_zero_prob_by_epoch = snapshot.get("observed_zero_prob_by_epoch", {})
-        self.observed_zero_prob_by_epoch = {
-            int(epoch): float(value)
-            for epoch, value in dict(restored_zero_prob_by_epoch).items()
-        }
-        restored_cooldown_remaining = snapshot.get("lambda_increase_cooldown_remaining")
-        if restored_cooldown_remaining is None:
-            self.lambda_increase_cooldown_remaining = 0
-        else:
-            self.lambda_increase_cooldown_remaining = max(0, int(restored_cooldown_remaining))
-        if self.best_val_acc is None:
-            self.best_val_acc = checkpoint_best_val_acc
-        elif checkpoint_best_val_acc is not None:
-            self.best_val_acc = max(self.best_val_acc, checkpoint_best_val_acc)
-        self._reset_log_step_boost(step_action="step_reset_bad_acc")
-
-    def _maybe_rollback_on_recent_acc_drop(
-        self,
-        *,
-        epoch: int,
-        model: nn.Module,
-        optimizer: torch.optim.Optimizer,
-        scheduler_state: Any,
-        scaler: Any,
-        valid_acc: float | None,
-        apply_lambda: LambdaApplier,
-    ) -> tuple[str, str, bool, int] | None:
-        if not self.rollback_on_degradation:
-            return None
-        if valid_acc is None or not self._should_check_rollback(epoch):
-            return None
-        if epoch <= max(self.rollback_epoch_lookback, self.rollback_compare_epoch_lookback):
-            return None
-
-        comparison_epoch = epoch - self.rollback_compare_epoch_lookback
-        previous_acc = self.observed_accuracy_by_epoch.get(comparison_epoch)
-        if previous_acc is None:
-            return None
-
-        acc_drop = float(previous_acc) - float(valid_acc)
-        if acc_drop <= self.rollback_acc_drop_threshold:
-            return None
-
-        target_epoch = epoch - self.rollback_epoch_lookback
-        checkpoint = self.rollback_checkpoints_by_epoch.get(target_epoch)
-        if checkpoint is None:
-            return None
-
-        old_lambda = self.lambda_coef
-        self._restore_checkpoint(
-            checkpoint,
-            model=model,
-            optimizer=optimizer,
-            scheduler_state=scheduler_state,
-            scaler=scaler,
-            apply_lambda=apply_lambda,
-        )
-        self.rollback_checkpoints_by_epoch = {
-            saved_epoch: saved_checkpoint
-            for saved_epoch, saved_checkpoint in self.rollback_checkpoints_by_epoch.items()
-            if saved_epoch <= target_epoch
-        }
-        self.rollback_count += 1
-        self.lambda_increase_cooldown_remaining = int(self.lambda_increase_cooldown_epochs)
-
-        action = "periodic_rollback"
-        lambda_changed = abs(old_lambda - checkpoint.lambda_coef) > 1e-12
-        reason = (
-            f"valid_acc_drop_over_{self.rollback_compare_epoch_lookback}_epochs={acc_drop:.4f}"
-            f" > rollback_acc_drop_threshold={self.rollback_acc_drop_threshold:.4f}; "
-            f"rolled back to epoch={target_epoch}; "
-            f"lambda increase cooldown={self.lambda_increase_cooldown_remaining} epochs"
-        )
-
-        if self.freeze_on_rollback_limit and self.rollback_count > self.max_rollbacks:
-            self.frozen = True
-            action = "rollback_limit_freeze"
-            reason = (
-                f"rollback_limit_reached ({self.rollback_count}>{self.max_rollbacks}); "
-                f"rolled back to epoch={target_epoch}; "
-                f"freezing at lambda={checkpoint.lambda_coef:.6g}"
-            )
-
-        self._print_action(epoch, action, reason)
-        return action, reason, lambda_changed, target_epoch + 1
-
-    def _maybe_store_rollback_checkpoint(
-        self,
-        *,
-        epoch: int,
-        model: nn.Module,
-        optimizer: torch.optim.Optimizer,
-        valid_metrics: Mapping[str, Any],
-        scheduler_state: Any,
-        scaler: Any,
-        current_lambda: float,
-    ) -> None:
-        if not self._should_check_rollback(epoch):
-            return
-
-        checkpoint = self._capture_checkpoint(
-            epoch=epoch,
-            model=model,
-            optimizer=optimizer,
-            valid_metrics=valid_metrics,
-            scheduler_state=scheduler_state,
-            scaler=scaler,
-            current_lambda=current_lambda,
-        )
-        self.rollback_checkpoints_by_epoch[int(epoch)] = checkpoint
-        min_epoch_to_keep = max(0, int(epoch) - self.rollback_epoch_lookback)
-        self.rollback_checkpoints_by_epoch = {
-            saved_epoch: saved_checkpoint
-            for saved_epoch, saved_checkpoint in self.rollback_checkpoints_by_epoch.items()
-            if saved_epoch >= min_epoch_to_keep
-        }
-
-    def _rollback_to_safe_checkpoint(
-        self,
-        *,
-        epoch: int,
-        model: nn.Module,
-        optimizer: torch.optim.Optimizer,
-        scheduler_state: Any,
-        scaler: Any,
-        apply_lambda: LambdaApplier,
-        shrink_factor: float,
-        action_name: str,
-        reason: str,
-    ) -> tuple[str, str, bool]:
-        checkpoint = self.latest_safe_checkpoint
-        if checkpoint is None:
-            return "hold", f"{action_name}_without_safe_checkpoint", False
-
-        old_lambda = self.lambda_coef
-        self._restore_checkpoint(
-            checkpoint,
-            model=model,
-            optimizer=optimizer,
-            scheduler_state=scheduler_state,
-            scaler=scaler,
-            apply_lambda=apply_lambda,
-        )
-
-        self.rollback_count += 1
-        # Temporarily keep the adaptive step fixed while rollback tuning is disabled.
-        # self.step = max(self.log_step_min, self.step * float(shrink_factor))
-
-        if self.rollback_count > self.max_rollbacks:
-            self.frozen = True
-            self.log_lambda = float(checkpoint.log_lambda)
-            apply_lambda(model, checkpoint.lambda_coef)
-            freeze_reason = (
-                f"rollback_limit_reached ({self.rollback_count}>{self.max_rollbacks}); "
-                f"freezing at latest safe lambda={checkpoint.lambda_coef:.6g}"
-            )
-            self._print_action(epoch, "rollback_limit_freeze", freeze_reason)
-            return "rollback_limit_freeze", freeze_reason, abs(old_lambda - checkpoint.lambda_coef) > 1e-12
-
-        safe_log_lambda = float(checkpoint.log_lambda)
-        self.log_lambda = self._clamp_log_lambda(safe_log_lambda + self.step)
-        new_lambda = self.lambda_coef
-        apply_lambda(model, new_lambda)
-
-        full_reason = (
-            f"{reason}; rolled back to epoch={checkpoint.epoch}; "
-            f"lambda {old_lambda:.6g}->{new_lambda:.6g}; step={self.step:.6g}"
-        )
-        self._print_action(epoch, action_name, full_reason)
-        return action_name, full_reason, abs(new_lambda - old_lambda) > 1e-12
-
     def _build_epoch_metrics(
         self,
         *,
@@ -1708,14 +1140,6 @@ class AdaptiveLambdaController:
             "adaptive_log_step_max_epoch": self.adaptive_log_step_max_epoch,
             "adaptive_lambda_action": action,
             "adaptive_lambda_reason": reason,
-            "adaptive_lambda_rollbacks": self.rollback_count,
-            "rollback_check_every_epochs": self.rollback_check_every_epochs,
-            "rollback_acc_drop_threshold": self.rollback_acc_drop_threshold,
-            "rollback_compare_epoch_lookback": self.rollback_compare_epoch_lookback,
-            "rollback_epoch_lookback": self.rollback_epoch_lookback,
-            "rollback_on_degradation": self.rollback_on_degradation,
-            "lambda_increase_cooldown_epochs": self.lambda_increase_cooldown_epochs,
-            "lambda_increase_cooldown_remaining": self.lambda_increase_cooldown_remaining,
             "reference_epoch": reference_epoch,
             "reference_acc": reference_acc,
             "reference_source": (
@@ -1727,10 +1151,6 @@ class AdaptiveLambdaController:
             "acc_ma": acc_ma,
             "min_allowed_acc": min_allowed_acc,
             "hard_min_allowed_acc": hard_min_allowed_acc,
-            "latest_safe_epoch": self.latest_safe_epoch,
-            "latest_safe_lambda": self.latest_safe_lambda,
-            "best_sparse_safe_epoch": self.best_sparse_safe_epoch,
-            "best_sparse_safe_lambda": self.best_sparse_safe_lambda,
         }
 
     def _print_action(self, epoch: int, action: str, reason: str) -> None:
@@ -1745,3 +1165,218 @@ class AdaptiveLambdaController:
             f" | boost_level={self.log_step_boost_level}"
             f" | reason={reason}"
         )
+
+
+class AccuracyOnlyLambdaController:
+    """Validation-gap controller with a search clock independent of recovery.
+
+    This deliberately does not inherit legacy anti-collapse/rate-boost behavior.
+    It uses the same engine interface; only the feedback contract is different.
+    """
+
+    control_mode = "accuracy_only"
+
+    def __init__(self, *, initial_lambda_coef: float = 0.001,
+                 reference_accuracy_by_epoch: Mapping[int, float],
+                 alpha_min: float = 1e-8, alpha_max: float = 80.0,
+                 soft_drop: float = 0.02, hard_drop: float = 0.05,
+                 gap_window: int = 3, update_every_search_epochs: int = 3,
+                 initial_search_warmup: int = 10, reentry_samples: int = 3,
+                 log_step: float = math.log(2.0)):
+        numbers = (initial_lambda_coef, alpha_min, alpha_max, soft_drop, hard_drop, log_step)
+        if any(not math.isfinite(float(x)) for x in numbers):
+            raise ValueError("accuracy_only configuration must be finite")
+        if not 0 < alpha_min <= initial_lambda_coef <= alpha_max:
+            raise ValueError("accuracy_only requires alpha_min <= alpha_init <= alpha_max and alpha_min > 0")
+        if not 0 <= soft_drop < hard_drop or log_step <= 0:
+            raise ValueError("accuracy_only requires 0 <= soft_drop < hard_drop and positive log_step")
+        if (any(not isinstance(x, int) or isinstance(x, bool) for x in
+                (gap_window, update_every_search_epochs, reentry_samples, initial_search_warmup))
+                or min(gap_window, update_every_search_epochs, reentry_samples) < 1
+                or initial_search_warmup < 0):
+            raise ValueError("Invalid accuracy_only search windows/cadence")
+        reference = {int(k): float(v) for k, v in reference_accuracy_by_epoch.items()}
+        if not reference or any(k < 1 or not math.isfinite(v) or not 0 <= v <= 1
+                                for k, v in reference.items()):
+            raise ValueError("accuracy_only requires an immutable finite validation reference in [0, 1]")
+        self._configuration = dict(alpha_min=float(alpha_min), alpha_max=float(alpha_max),
+            soft_drop=float(soft_drop), hard_drop=float(hard_drop), gap_window=int(gap_window),
+            update_every_search_epochs=int(update_every_search_epochs),
+            initial_search_warmup=int(initial_search_warmup), reentry_samples=int(reentry_samples),
+            log_step=float(log_step), reference_accuracy_by_epoch=reference)
+        self._runtime = dict(lambda_coef=float(initial_lambda_coef), global_training_epoch=0,
+            search_epochs_consumed=0, local_search_epoch=0,
+            next_update_epoch=int(initial_search_warmup + update_every_search_epochs),
+            gap_history=[], phase_id="initial_search", topology_id=None, last_transition_id=None,
+            transitions=[], last_action="hold", last_reason="initialized", reentered=False)
+
+    @property
+    def lambda_coef(self) -> float:
+        return self._runtime["lambda_coef"]
+
+    @property
+    def last_epoch(self) -> int:
+        return self._runtime["global_training_epoch"]
+
+    def state_dict(self) -> dict[str, Any]:
+        return {"version": 2, "control_mode": self.control_mode,
+                "config": deepcopy(self._configuration), "runtime": deepcopy(self._runtime)}
+
+    def load_state_dict(self, state: Mapping[str, Any]) -> None:
+        if (set(state) != {"version", "control_mode", "config", "runtime"}
+                or state["version"] != 2 or state["control_mode"] != self.control_mode):
+            raise ValueError("Incomplete or legacy controller state: explicit migration required")
+        if state["config"] != self._configuration:
+            raise ValueError("accuracy_only immutable configuration/reference mismatch")
+        runtime = deepcopy(state["runtime"])
+        if not isinstance(runtime, dict) or set(runtime) != set(self._runtime):
+            raise ValueError("Incomplete accuracy_only runtime")
+        def finite_primitives(value):
+            if value is None or isinstance(value, (str, bool)):
+                return True
+            if isinstance(value, (int, float)):
+                return math.isfinite(value)
+            if isinstance(value, list):
+                return all(finite_primitives(item) for item in value)
+            if isinstance(value, dict):
+                return all(isinstance(key, (str, int)) and finite_primitives(item)
+                           for key, item in value.items())
+            return False
+        if not finite_primitives(runtime):
+            raise ValueError("accuracy_only runtime must contain finite primitives only")
+        for key in ("global_training_epoch", "search_epochs_consumed", "local_search_epoch", "next_update_epoch"):
+            if not isinstance(runtime[key], int) or isinstance(runtime[key], bool) or runtime[key] < 0:
+                raise ValueError(f"Invalid accuracy_only clock: {key}")
+        if not (runtime["local_search_epoch"] <= runtime["search_epochs_consumed"]
+                <= runtime["global_training_epoch"]):
+            raise ValueError("Inconsistent accuracy_only clocks")
+        if runtime["next_update_epoch"] <= runtime["local_search_epoch"]:
+            raise ValueError("Already consumed accuracy_only update cannot be replayed")
+        if not self._configuration["alpha_min"] <= runtime["lambda_coef"] <= self._configuration["alpha_max"]:
+            raise ValueError("accuracy_only alpha outside bounds")
+        history = runtime["gap_history"]
+        if not isinstance(history, list) or len(history) > self._configuration["gap_window"]:
+            raise ValueError("Invalid accuracy_only gap window")
+        if (not isinstance(runtime["transitions"], list) or not isinstance(runtime["reentered"], bool)
+                or any(not isinstance(runtime[key], str) for key in ("phase_id", "last_action", "last_reason"))
+                or len(history) > runtime["local_search_epoch"]):
+            raise ValueError("Invalid accuracy_only phase/window runtime")
+        previous_epoch = 0
+        for pair in history:
+            if not isinstance(pair, dict) or set(pair) != {"global_training_epoch", "accuracy", "reference", "gap"}:
+                raise ValueError("Incomplete accuracy_only gap observation")
+            if not previous_epoch < pair["global_training_epoch"] <= runtime["global_training_epoch"]:
+                raise ValueError("Invalid accuracy_only gap observation clock")
+            previous_epoch = pair["global_training_epoch"]
+            ref = self._configuration["reference_accuracy_by_epoch"].get(pair["global_training_epoch"])
+            if (ref != pair["reference"] or not math.isfinite(pair["accuracy"])
+                    or not math.isfinite(pair["gap"])
+                    or not 0 <= pair["accuracy"] <= 1
+                    or abs(pair["gap"] - (ref - pair["accuracy"])) > 1e-12):
+                raise ValueError("Inconsistent accuracy_only gap pair")
+        self._runtime = runtime
+
+    def apply_initial_state(self, model: nn.Module, *, apply_lambda: LambdaApplier) -> None:
+        # Do not silently continue or clear an active legacy open-bias episode.
+        if any(float(getattr(module, "open_bias", 0.0)) != 0 for module in model.modules()):
+            raise ValueError("accuracy_only is incompatible with active legacy open_bias")
+        apply_lambda(model, self.lambda_coef)
+
+    def rebase(self, *, transition_id: str, phase_id: str, previous_mask_hash: str,
+               new_mask_hash: str, reason: str,
+               global_training_epoch: int, search_epochs_consumed: int) -> bool:
+        r = self._runtime
+        identity = dict(transition_id=transition_id, phase_id=phase_id,
+            previous_mask_hash=previous_mask_hash, new_mask_hash=new_mask_hash, reason=reason,
+            global_training_epoch=global_training_epoch, search_epochs_consumed=search_epochs_consumed)
+        if r["last_transition_id"] == transition_id:
+            if (not r["transitions"]
+                    or any(r["transitions"][-1].get(key) != value for key, value in identity.items())):
+                raise ValueError("Reused handoff transition id has different topology/phase/clocks/reason")
+            return False
+        if any(event["transition_id"] == transition_id for event in r["transitions"]):
+            raise ValueError("An earlier handoff transition cannot be replayed")
+        if (not transition_id or not reason or global_training_epoch < r["global_training_epoch"]
+                or search_epochs_consumed < r["search_epochs_consumed"]
+                or search_epochs_consumed > global_training_epoch):
+            raise ValueError("Invalid accuracy_only rebase identity or consumed clocks")
+        event = dict(transition_id=transition_id, phase_id=phase_id,
+            previous_mask_hash=previous_mask_hash, new_mask_hash=new_mask_hash, reason=reason,
+            global_training_epoch=int(global_training_epoch), search_epochs_consumed=int(search_epochs_consumed),
+            alpha_preserved=self.lambda_coef)
+        r.update(global_training_epoch=int(global_training_epoch),
+            search_epochs_consumed=int(search_epochs_consumed), local_search_epoch=0,
+            next_update_epoch=max(self._configuration["reentry_samples"], self._configuration["gap_window"]),
+            gap_history=[], phase_id=phase_id, topology_id=new_mask_hash,
+            last_transition_id=transition_id, reentered=True,
+            last_action="hold", last_reason="reentry_window")
+        r["transitions"].append(event)
+        return True
+
+    def hold_recovery(self, *, global_training_epoch: int) -> dict[str, Any]:
+        if global_training_epoch < self.last_epoch:
+            raise ValueError("Recovery cannot roll back the consumed clock")
+        self._runtime.update(global_training_epoch=int(global_training_epoch),
+                             last_action="hold", last_reason="physical_recovery_no_gates")
+        return self.summary_state()
+
+    def on_epoch_end(self, *, epoch: int, model: nn.Module,
+                     valid_metrics: Mapping[str, Any], apply_lambda: LambdaApplier) -> AdaptiveLambdaStepResult:
+        r, c = self._runtime, self._configuration
+        if int(epoch) <= r["global_training_epoch"]:
+            raise ValueError("Search feedback epoch is already consumed; exact resume must not repeat updates")
+        r["global_training_epoch"] = int(epoch)
+        r["search_epochs_consumed"] += 1
+        r["local_search_epoch"] += 1
+        _, accuracy = _resolve_metric(valid_metrics, ACCURACY_METRIC_NAMES)
+        reference = c["reference_accuracy_by_epoch"].get(int(epoch))
+        if (accuracy is None or reference is None or not math.isfinite(accuracy)
+                or not 0 <= accuracy <= 1):
+            r.update(last_action="error", last_reason="missing_or_nonfinite_quality_feedback")
+            raise ValueError(f"Missing/nonfinite accuracy_only validation feedback/reference at global epoch {epoch}")
+        gap = reference - accuracy
+        r["gap_history"].append(dict(global_training_epoch=int(epoch), accuracy=accuracy,
+                                    reference=reference, gap=gap))
+        r["gap_history"] = r["gap_history"][-c["gap_window"]:]
+        mean_gap = sum(x["gap"] for x in r["gap_history"]) / len(r["gap_history"])
+        before = self.lambda_coef
+        action, reason = "hold", "waiting_for_search_cadence"
+        if r["local_search_epoch"] < r["next_update_epoch"]:
+            if not r["reentered"] and r["local_search_epoch"] <= c["initial_search_warmup"]:
+                reason = "initial_search_warmup"
+            elif r["reentered"] and r["local_search_epoch"] < max(c["reentry_samples"], c["gap_window"]):
+                reason = "reentry_window"
+        elif len(r["gap_history"]) < c["gap_window"]:
+            reason = "incomplete_gap_window"
+            r["next_update_epoch"] += c["update_every_search_epochs"]
+        else:
+            r["next_update_epoch"] += c["update_every_search_epochs"]
+            if mean_gap <= c["soft_drop"] + 1e-12:
+                action, reason, direction = "increase_lambda", "mean_gap_within_soft_drop", 1
+            elif mean_gap <= c["hard_drop"] + 1e-12:
+                action, reason, direction = "hold", "mean_gap_between_tolerances", 0
+            else:
+                action, reason, direction = "decrease_lambda", "mean_gap_exceeds_hard_drop", -1
+            if direction:
+                bounded_log = min(math.log(c["alpha_max"]), max(math.log(c["alpha_min"]),
+                    math.log(before) + direction * c["log_step"]))
+                r["lambda_coef"] = min(c["alpha_max"], max(c["alpha_min"], math.exp(bounded_log)))
+            if direction and r["lambda_coef"] == before:
+                reason += "_alpha_bound"
+            apply_lambda(model, self.lambda_coef)
+        r.update(last_action=action, last_reason=reason)
+        metrics = {**self.summary_state(), "alpha_used": before, "alpha_next": self.lambda_coef,
+                   "quality_gap": gap, "quality_mean_gap": mean_gap,
+                   "quality_reference_epoch": int(epoch), "quality_reference_accuracy": reference,
+                   "quality_gap_window": deepcopy(r["gap_history"])}
+        return AdaptiveLambdaStepResult(action, reason, before != self.lambda_coef, metrics)
+
+    def summary_state(self) -> dict[str, Any]:
+        r = self._runtime
+        return {"control_mode": self.control_mode, "lambda_coef": self.lambda_coef,
+                "adaptive_lambda_action": r["last_action"], "adaptive_lambda_reason": r["last_reason"],
+                "adaptive_lambda_step": self._configuration["log_step"],
+                "global_training_epoch": r["global_training_epoch"],
+                "search_epochs_consumed": r["search_epochs_consumed"],
+                "local_search_epoch": r["local_search_epoch"], "next_update_epoch": r["next_update_epoch"],
+                "controller_phase_id": r["phase_id"], "controller_topology_id": r["topology_id"]}

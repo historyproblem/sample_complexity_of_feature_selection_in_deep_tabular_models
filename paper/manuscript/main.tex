@@ -1,0 +1,1199 @@
+%%
+%% ACM SIGPLAN Conference Template - Adaptive Gating with Variational Inference
+%%
+\documentclass[sigplan,screen]{acmart}
+\setkeys{acmart.cls}{balance=false}
+
+%% Bibliography settings
+\AtBeginDocument{%
+\providecommand\BibTeX{{%
+Bib\TeX}}}
+
+\usepackage{caption}
+\usepackage{float}
+\usepackage{needspace}
+%% Packages for algorithms
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{placeins}
+\usepackage{siunitx}
+\usepackage{xcolor}
+%% Allow page breaks inside equations
+\allowdisplaybreaks
+
+%% Rights management (replace with your data)
+\setcopyright{acmlicensed}
+\copyrightyear{2026}
+\acmYear{2026}
+\acmDOI{XXXXXXX.XXXXXXX}
+\acmConference[Conference acronym 'XX]{Conference Title}{June 03--05, 2026}{City, Country}
+\acmISBN{978-1-4503-XXXX-X/2026/06}
+
+%% Submission ID (optional)
+%%\acmSubmissionID{123-A56-BU3}
+
+%% Citation style (uncomment for author-year)
+%%\citestyle{acmauthoryear}
+
+\begin{document}
+
+%%
+%% Title
+%%
+\title{Paper Title}
+
+%%
+%% Authors
+%%
+\author{Author 1}
+\email{author1@email.com}
+\orcid{0000-0000-0000-0000}
+\affiliation{%
+\institution{Institution}
+\city{City}
+\state{State}
+\country{Country}
+}
+
+\author{Author 2}
+% \correspondingauthor
+\email{author2@domain.com}
+\affiliation{%
+\institution{Institution}
+\city{City}
+\state{State}
+\country{Country}
+}
+
+%% Short authors for page headers
+\renewcommand{\shortauthors}{Author1 et al.}
+
+%%
+%% Abstract
+%%
+\begin{abstract}
+Structural channel pruning reduces the size of convolutional neural networks, but balancing model compression and predictive accuracy remains challenging. We propose an accuracy-guided framework for structural channel pruning based on input-independent stochastic gates. Each channel is assigned a learnable Bernoulli activation probability, and binary masks are optimized using Gumbel-Softmax sampling with straight-through gradients. The training objective combines classification loss with an expected channel-activity penalty and optional entropy regularization, admitting a variational interpretation through a KL divergence to a sparse Bernoulli prior when the entropy coefficient is positive. To control the compression–accuracy trade-off, we introduce a validation-driven mechanism that adaptively adjusts the sparsity coefficient according to the accuracy gap between the gated network and a dense reference model. The learned gate probabilities guide structural channel removal, followed by recovery training to obtain compact networks without inference-time gating. We evaluate the proposed approach on MobileNetV2 with TinyImageNet-200 and ResNet-50 with CIFAR-10, examining the resulting trade-offs between model size and classification accuracy.
+\end{abstract}
+
+%%
+%% CCS Concepts
+%%
+\begin{CCSXML}
+<ccs2012>
+<concept>
+<concept_id>10010147.10010257.10010293</concept_id>
+<concept_desc>Computing methodologies~Neural networks</concept_desc>
+<concept_significance>500</concept_significance>
+</concept>
+<concept>
+<concept_id>10010147.10010178.10010179</concept_id>
+<concept_desc>Computing methodologies~Supervised learning</concept_desc>
+<concept_significance>300</concept_significance>
+</concept>
+</ccs2012>
+\end{CCSXML}
+
+\ccsdesc[500]{Computing methodologies~Neural networks}
+\ccsdesc[300]{Computing methodologies~Supervised learning}
+
+%%
+%% Keywords
+%%
+\keywords{Adaptive Computation, Variational Inference, Gated Networks, Gumbel-Softmax, Layer Pruning, Dynamic Inference}
+
+\received{Submission date}
+\received[revised]{Revision date}
+\received[accepted]{Acceptance date}
+
+\maketitle
+
+%%
+%% Main text
+%%
+
+\section{Introduction}
+
+Deploying convolutional neural networks under computational
+and memory constraints often requires reducing model complexity
+while preserving predictive performance. Structural channel
+pruning addresses this challenge by permanently removing
+convolutional channels and their associated parameters,
+producing compact networks that can be executed without
+specialized inference mechanisms. However, effective pruning
+requires solving two closely related problems: identifying
+which channels can be removed and determining how aggressively
+the network can be compressed without excessive accuracy
+degradation.
+
+Existing approaches address channel selection using different
+strategies. Methods such as AutoPruner learn channel masks
+during training, while DepGraph identifies structural
+dependencies that must be respected during pruning
+\cite{luo2020autopruner,fang2023depgraph}.
+An alternative direction employs stochastic gating to learn
+which network components should remain active.
+For example, Gumbel-Softmax channel selection supports both
+static pruning and input-dependent computation
+\cite{herrmann2020channel}, whereas ConvNet-AIG dynamically
+selects residual transformations for individual inputs
+\cite{veit2018convnet}.
+Unlike dynamic inference methods, structural pruning requires
+a fixed channel configuration that remains valid across inputs.
+
+Beyond selecting individual channels, an important challenge
+is controlling the degree of sparsification during training.
+Regularization-based approaches typically introduce a
+coefficient that determines the relative importance of
+predictive performance and model sparsity.
+However, the effect of a particular regularization strength
+depends on the architecture, training dynamics, and current
+state of the network. Consequently, choosing a fixed
+coefficient in advance may lead to insufficient compression
+or excessive accuracy degradation. This motivates adapting
+the regularization strength according to the observed
+predictive performance of the model.
+
+In this work, we investigate an accuracy-guided framework
+for structural channel pruning based on stochastic Bernoulli
+gates. Each channel is associated with an input-independent
+learnable activation probability, while binary masks are
+sampled during training using Gumbel-Softmax with
+straight-through gradient estimation. We formulate channel
+selection using a variational perspective, relating entropy
+and sparsity regularization to a KL divergence toward a
+sparse Bernoulli prior when the entropy coefficient is
+positive. Building on this formulation, we introduce a
+validation-driven mechanism that adjusts the sparsity
+coefficient according to the accuracy gap between the gated
+network and a dense reference model. This feedback mechanism
+provides a heuristic means of balancing compression and
+predictive performance during training. After optimization,
+the learned gate probabilities are used to select a fixed
+channel configuration, followed by structural pruning and
+recovery training.
+
+Our main contributions are as follows:
+
+\begin{itemize}
+
+    \item We develop a stochastic channel-pruning framework
+    with input-independent Bernoulli gates and an
+    entropy--sparsity objective admitting a KL-based
+    variational interpretation.
+
+    \item We introduce an accuracy-guided sparsity control
+    mechanism that adapts the regularization strength from
+    the validation-accuracy gap to a dense reference model.
+
+    \item We evaluate MobileNetV2 on TinyImageNet-200 and
+    ResNet-50 on CIFAR-10, examining the accuracy and
+    compression trade-offs of iterative and single-pass
+    structural pruning.
+
+\end{itemize}
+
+\section{Related Work}
+\label{sec:related-work}
+
+Structural channel pruning aims to reduce network complexity
+by permanently removing redundant channels and their associated
+parameters. Network Slimming employs sparsity regularization
+on batch normalization scaling factors to identify removable
+channels~\cite{liu2017network}. Discrimination-aware Channel
+Pruning (DCP) selects channels using auxiliary classification
+and feature-reconstruction losses~\cite{zhuang2018discrimination},
+while CHIP estimates channel importance through the independence
+of feature maps~\cite{sui2021chip}. AutoPruner learns binary
+channel-selection masks jointly with network
+weights~\cite{luo2020autopruner}. Since removing channels
+may affect multiple interconnected layers, DepGraph explicitly
+models structural dependencies to ensure consistent
+pruning~\cite{fang2023depgraph}. These methods differ in their
+selection criteria and pruning strategies, but ultimately
+seek compact architectures with fixed computational structure.
+
+An alternative direction formulates sparsification through
+learnable stochastic variables. Louizos et al. introduce
+hard-concrete gates for optimizing expected
+$L_0$ regularization~\cite{louizos2018learning}, while
+Stochastic Gates (STG) employ continuous stochastic
+relaxations for feature selection~\cite{yamada2020feature}.
+Variational CNN Pruning models channel importance
+probabilistically and uses variational inference to identify
+redundant channels~\cite{zhao2019variational}.
+Herrmann et al. employ Gumbel-Softmax channel gates for both
+static pruning and dynamic computation, using an activation-rate
+penalty that also promotes gate
+polarization~\cite{herrmann2020channel}.
+More recently, Lee and Lee propose probabilistic channel
+connectivity with resource-aware regularization for network
+compression~\cite{lee2026probabilistic}.
+Our approach follows the stochastic gating perspective,
+using input-independent Bernoulli probabilities and an
+entropy--sparsity objective admitting a KL-based
+interpretation when the entropy coefficient is positive.
+
+Stochastic gating should be distinguished from dynamic
+inference, where the executed network structure may depend
+on individual inputs. ConvNet-AIG learns input-dependent
+gates to select residual transformations during
+inference~\cite{veit2018convnet}.
+Stochastic Depth instead randomly disables residual branches
+during training as a regularization mechanism, typically
+using the full network at inference~\cite{huang2016deep}.
+Herrmann et al. explicitly consider both input-dependent
+conditional computation and input-independent channel
+pruning~\cite{herrmann2020channel}.
+In contrast to methods retaining conditional computation,
+we use stochastic masks during training to learn a single
+compact architecture, from which channels are physically
+removed before deployment.
+
+Beyond channel selection, controlling the extent of
+compression is an important aspect of structured pruning.
+AMC uses reinforcement learning to search for pruning
+policies under resource constraints~\cite{he2018amc}.
+Tailored Channel Pruning (TCP) adapts non-convex sparsity
+regularization according to a target computational budget,
+adjusting its regularizer based on the distribution of
+channel-importance parameters~\cite{lee2025tailored}.
+These approaches demonstrate that adaptive compression
+and regularization are established research directions.
+Our method differs primarily in its feedback signal:
+rather than determining sparsity pressure from a prescribed
+resource budget, we adjust the regularization coefficient
+according to the validation accuracy gap between the gated
+network and a dense reference model.
+This provides a heuristic mechanism for balancing
+sparsification and predictive performance during training,
+followed by structural channel selection and recovery.
+
+\section{Methodology}
+\label{sec:methodology}
+
+\subsection{Stochastic Channel-Wise Gating}
+\label{sec:stochastic-gating}
+
+We introduce stochastic binary gates to learn the importance
+of intermediate convolutional channels. Consider a network
+with $L$ gated locations, where the $l$-th location contains
+$C_l$ channels. Each channel is associated with a binary
+variable $g_{l,c}\in\{0,1\}$ indicating whether it remains
+active.
+
+For a residual block, channel-wise gating can be expressed as
+\begin{equation}
+\label{eq:gated-block}
+\mathbf{x}_l
+=
+s_l(\mathbf{x}_{l-1})
++
+b_{\theta,l}
+\left(
+\mathbf{g}_l\odot
+a_{\theta,l}(\mathbf{x}_{l-1})
+\right),
+\end{equation}
+where $a_{\theta,l}$ and $b_{\theta,l}$ denote consecutive
+transformations, $s_l$ is the shortcut connection, and
+$\mathbf{g}_l\in\{0,1\}^{C_l}$ is broadcast over spatial
+dimensions. Placing gates on internal channels preserves
+the output dimensions required for residual addition.
+The same mechanism extends to other intermediate
+representations, subject to architectural constraints.
+
+We model channel selection using input-independent Bernoulli
+distributions. Each gate has two learnable logits,
+$\alpha_{l,c}^{(0)}$ and $\alpha_{l,c}^{(1)}$,
+defining its activation probability:
+\begin{equation}
+\label{eq:gate-distribution}
+\begin{aligned}
+r_{l,c}
+&=
+\frac{\exp(\alpha_{l,c}^{(1)})}
+{\exp(\alpha_{l,c}^{(0)})+
+ \exp(\alpha_{l,c}^{(1)})},\\
+q_\phi(\mathbf{g})
+&=
+\prod_{l=1}^{L}
+\prod_{c=1}^{C_l}
+\operatorname{Bern}(g_{l,c}\mid r_{l,c}),
+\end{aligned}
+\end{equation}
+where $\phi$ denotes all gate parameters.
+Unlike input-dependent gating, the activation probabilities
+are shared across inputs. Nevertheless, stochastic sampling
+allows different binary masks to be realized during training.
+
+To optimize the discrete gates, we employ Gumbel-Softmax
+sampling with the straight-through estimator:
+\begin{equation}
+\label{eq:straight-through-gates}
+g_{l,c}^{\mathrm{ST}}
+=
+\operatorname{stopgrad}
+\left(
+g_{l,c}^{\mathrm{hard}}
+-
+\widetilde{g}_{l,c}
+\right)
++
+\widetilde{g}_{l,c},
+\end{equation}
+where $g_{l,c}^{\mathrm{hard}}\in\{0,1\}$ is the sampled
+binary gate and $\widetilde{g}_{l,c}\in(0,1)$ is its
+continuous relaxation. As illustrated in Figure~\ref{fig:channel-gate-sampling},
+the forward pass uses binary masks, while backpropagation
+differentiates the continuous relaxation computed from the same
+Gumbel sample. Although this gradient estimator is biased,
+it enables gradient-based optimization of the gate parameters.
+The sampling procedure is detailed in
+Appendix~\ref{app:gumbel-estimator}.
+
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.90\textwidth]{figures/Scheme_gumbelste.png}
+\caption{Stochastic channel-wise gating during mask search.
+  Input-independent opening probabilities $r_{l,c}$ parameterize
+  the factorized Bernoulli distribution $q_\phi(\mathbf g)$.
+  Hard Gumbel-Softmax sampling produces binary forward masks;
+  straight-through gradients follow the continuous relaxation
+  computed from the same noise sample. Network weights $\theta$
+  and gate parameters $\phi$ are jointly optimized under
+  $\mathcal J_{\beta,\lambda}$. Tensor dimensions are preserved
+  throughout mask search.}
+  \Description{Stochastic channel masks in the forward pass and
+    the gradient path through their continuous relaxation.}
+  \label{fig:channel-gate-sampling}
+\end{figure*}
+
+\subsection{Variational Objective and Sparsity Regularization}
+\label{sec:variational-objective}
+
+We formulate channel selection as variational inference over
+the binary mask $\mathbf g$. Given a factorized Bernoulli prior
+$p_{\boldsymbol\pi}(\mathbf g)$, the evidence lower bound is
+\begin{equation}
+\label{eq:channel-elbo}
+\begin{aligned}
+\mathcal L_{\mathrm{ELBO}}
+={}&
+\mathbb E_{q_\phi(\mathbf g)}
+\left[
+\log p_\theta(\mathbf y\mid\mathbf x,\mathbf g)
+\right]\\
+&-
+\operatorname{KL}
+\left(q_\phi(\mathbf g)\Vert
+p_{\boldsymbol\pi}(\mathbf g)\right).
+\end{aligned}
+\end{equation}
+
+To encourage sparsity, we parameterize the prior probabilities
+as $\pi_{l,c}=\sigma(-\lambda w_{l,c}/\beta)$,
+where $\lambda\geq0$, $\beta>0$, and $w_{l,c}\geq0$ are
+channel weights. The KL divergence can then be expressed as
+\begin{equation}
+\label{eq:regularizer-as-kl}
+\begin{aligned}
+\beta\operatorname{KL}
+(q_\phi\Vert p_{\boldsymbol\pi})
+={}&-\beta\sum_{l,c}H(r_{l,c})\\
+&+\lambda\sum_{l,c}w_{l,c}r_{l,c}
+-\beta\sum_{l,c}\log(1-\pi_{l,c}),
+\end{aligned}
+\end{equation}
+where $H(r)$ denotes Bernoulli entropy.
+
+Ignoring terms constant with respect to the trainable
+parameters, we obtain the training objective
+\begin{equation}
+\label{eq:pruning-objective}
+\boxed{
+\begin{aligned}
+\mathcal J_{\beta,\lambda}(\theta,\phi)
+={}&
+\mathbb E_{(\mathbf x,\mathbf y)\sim\mathcal D}
+\mathbb E_{\mathbf g\sim q_\phi}
+\left[
+-\log p_\theta(\mathbf y\mid\mathbf x,\mathbf g)
+\right]\\
+&-\beta\sum_{l,c}H(r_{l,c})
++\lambda S(\mathbf r),
+\end{aligned}
+}
+\end{equation}
+where $S(\mathbf r)=\sum_{l,c}w_{l,c}r_{l,c}$
+measures expected weighted channel activity.
+For $\beta=1$, this objective corresponds to minimizing
+the negative ELBO up to an additive constant.
+
+Further derivations and implementation-specific normalization
+are provided in Appendix~\ref{app:variational-details}.
+
+\subsection{Accuracy-Guided Sparsity Control}
+\label{sec:adaptive-sparsity}
+
+Rather than choosing a fixed sparsity coefficient, we adapt
+$\lambda$ using validation feedback from a dense reference model.
+For one-shot pruning, let $A_t^{\mathrm{ref}}$ and $A_t$ denote the
+reference and gated-model validation accuracies at search epoch $t$.
+The controller smooths their paired gap over $w$ epochs:
+\begin{equation}
+\label{eq:accuracy-gap}
+\overline\Delta_t=
+\frac1w\sum_{i=t-w+1}^{t}
+\left(A_i^{\mathrm{ref}}-A_i\right).
+\end{equation}
+After warmup and once a full window is available, we update
+\begin{equation}
+\label{eq:one-shot-controller}
+\lambda_{t+1}=\begin{cases}
+\min(\lambda_{\max},\lambda_t e^\eta),
+&\overline\Delta_t\leq\delta_s,\\
+\max(\lambda_{\min},\lambda_t e^{-\eta}),
+&\overline\Delta_t>\delta_h,\\
+\lambda_t,&\text{otherwise},
+\end{cases}
+\end{equation}
+where $0\leq\delta_s<\delta_h$ are accuracy tolerances,
+$\eta>0$ is a log-space step, and $\lambda_{\min},\lambda_{\max}$
+are clipping bounds. Small accuracy drops allow stronger
+sparsification; large drops relax it. This feedback rule does
+not guarantee convergence or a prescribed accuracy at every epoch.
+
+For $\beta>0$, changing $\lambda_t$ corresponds in
+Eq.~\eqref{eq:regularizer-as-kl} to a time-varying prior,
+$\pi_{l,c,t}=\sigma(-\lambda_t w_{l,c}/\beta)$.
+Thus, training follows a sequence of variational objectives,
+not a single fixed-prior ELBO. The iterative MobileNetV2 protocol
+uses a related controller with a different gap estimator and
+step-size adaptation; details are given in the experimental setup.
+
+\subsection{Structural Channel Pruning}
+\label{sec:structural-pruning}
+
+After optimization, the learned gate probabilities are
+used to construct a fixed channel mask. Channels selected
+for removal are physically eliminated along with their
+associated convolutional and normalization parameters,
+yielding a compact network without inference-time gating.
+
+Channel selection follows either threshold-based or
+ranking-based strategies, subject to architectural
+constraints. The resulting network undergoes recovery
+training to restore predictive performance. The procedure
+can also be applied iteratively to achieve further
+compression.
+
+Architecture-specific pruning rules and recovery
+protocols are detailed in
+Appendix~\ref{app:pruning-protocol}.
+
+
+\input{shared_pruning_phases}
+
+\input{iterative_pruning}
+
+\section{Experimental Setup}
+
+Experiments include iterative channel-pruning trajectories and
+single-pass pruning results on both model--dataset pairs.
+
+\subsection{Datasets}
+
+We evaluate MobileNetV2 on TinyImageNet-200~\cite{le2015tiny}
+(90,000 training, 10,000 validation and 10,000 test images, official validation
+used as test) and ResNet-50 on CIFAR-10~\cite{krizhevsky2009learning}
+(45,000 training, 5,000 validation and 10,000 test images). Inputs are $224\times224$ for TinyImageNet
+(upscaled from $64\times64$) and $32\times32$ for CIFAR-10. Training
+uses random crops, horizontal flips and dataset-specific normalization.
+TinyImageNet evaluation resizes to $256\times256$ before a $224\times224$
+center crop; CIFAR-10 evaluation only converts and normalizes tensors.
+
+
+\subsection{Implementation Details}\label{sec:implementation}
+
+\paragraph*{Training protocol.}
+All configurations use AdamW. Each search and recovery phase starts
+with a fresh optimizer and uses a separate cosine learning-rate schedule
+decaying to zero. The procedures share search, checkpoint and mask
+selection, and recovery
+(Algorithms~\ref{alg:search-phase}--\ref{alg:recovery-phase}),
+but differ in selection policy, recovery initialization and cycle count.
+Table~\ref{tab:pruning-schedules} lists the phase budgets and initialization
+policies; search includes warmup, while dense-reference training and
+ImageNet pretraining costs are additional. Batch size, learning rates
+and weight decay are listed in Table~\ref{tab:method-hyperparameters}.
+Architecture-specific implementations are described in
+Appendices~\ref{app:implementation-mobilenetv2} and
+\ref{app:implementation-resnet50}.
+
+The architecture-specific implementations are described in
+Appendices~\ref{app:implementation-mobilenetv2} and
+\ref{app:implementation-resnet50}; method hyperparameters are listed in
+Table~\ref{tab:method-hyperparameters}.
+
+\paragraph*{Weight inheritance.}
+In one-shot ResNet-50, we fix the channel mask at the selected search
+checkpoint. The mask suppresses discarded feature maps while leaving
+the original tensor dimensions unchanged. We then copy the surviving
+filters and the matching input-channel slices of subsequent layers into
+smaller dense tensors, obtaining a compact network without gates.
+Keeping the values learned during search is referred to as
+\emph{weight inheritance}. Recovery fine-tunes this network with a fresh
+optimizer and scheduler.
+
+\paragraph*{BatchNorm recalibration.}
+BatchNorm uses learned per-channel scale and shift parameters together
+with running estimates of activation means and variances. We inherit
+the learned parameters for the retained channels. The running statistics
+were accumulated during stochastic mask search and may not match the
+fixed subnetwork. Before one-shot ResNet-50 recovery, we therefore pass
+training batches through the compact model while keeping all learned
+parameters fixed. This recalibrates the statistics used for normalization;
+validation and test evaluation keep these statistics frozen.
+
+\paragraph*{Automatic step selection.}
+For one-shot search, we empirically chose to set the log-space step
+$\eta$ automatically from the search budget and $\lambda_0$, following
+the rule in Appendix~\ref{app:pruning-protocol}, and keep it fixed during
+search. Variants that also adapted $\eta$ during training did not yield
+consistent improvements and made unsuccessful runs harder to diagnose.
+
+\paragraph*{Bounds on $\lambda$.}
+We retain broad clipping bounds $[\lambda_{\min},\lambda_{\max}]$
+as numerical safeguards. In our exploratory runs, tighter upper caps
+weakened pruning without improving accuracy. After relaxing these caps,
+$\lambda$ usually remained moderate during search. When the validation
+gap becomes too large, the controller decreases $\lambda$, counteracting
+further growth.
+\subsection{Baselines}
+
+For each architecture--dataset pair, we compare our method with a dense
+baseline, DepGraph~\cite{fang2023depgraph} with random importance,
+AutoPruner~\cite{luo2020autopruner}, ConvNet-AIG~\cite{veit2018convnet},
+and Stochastic Depth~\cite{huang2016deep}.
+
+\paragraph{MobileNetV2 comparisons.}
+DepGraph uses 15 epochs of dense fine-tuning, followed by global pruning
+in 30 steps with target FLOPs speedups of 1.05, 1.1, 1.25, 1.5, and 2.0,
+and 30 epochs of post-pruning fine-tuning. The classifier is not pruned.
+
+AutoPruner is applied to the expanded channels of the 16 blocks with
+expansion layers. Starting from a fine-tuned dense checkpoint, we train
+five models with different target sizes, using 20 epochs of channel
+selection followed by 25 epochs of post-pruning fine-tuning.
+
+ConvNet-AIG uses input-dependent gates on the residual branches of the
+ten identity-shortcut blocks without removing weights. Models are trained
+from ImageNet weights for 45 epochs, with target-rate loss weight 2 and
+target rates $t\in\{0.01,0.05,0.1,0.2,\ldots,0.9\}$.
+
+Stochastic Depth randomly drops the residual branches of the same ten
+blocks during training, with survival probabilities
+$p_l=1-\frac{l}{10}(1-p_L)$. The expected number of parameters used per
+training step is $1{,}604{,}948.8+875{,}123.2p_L$. We set
+$p_L\in\{0,0.109,0.451,0.680,1\}$, corresponding to approximately
+1.60M, 1.70M, 2.00M, 2.20M, and 2.48M parameters, respectively.
+Training comprises 30 epochs of dense fine-tuning followed by 15 epochs
+with Stochastic Depth. At test time, one Bernoulli mask is shared by all
+images in a minibatch and resampled for the next minibatch. Closed
+residual branches are skipped; surviving branch outputs are unscaled
+and BatchNorm statistics are frozen. Each minibatch executes its sampled
+subnetwork, while all 2.48M weights remain in storage.
+
+\paragraph{ResNet-50 comparisons.}
+On CIFAR-10, we report local reference runs under their original training
+protocols and parameter-count conventions. AutoPruner uses 150 epochs
+after a shared 150-epoch dense pretraining run; Stochastic Depth uses
+200 epochs.
+
+Stochastic Depth checkpoints are selected by full-network validation.
+At test time, an independent Bernoulli mask is sampled for each residual
+branch and minibatch (batch size 128), shared by all images in that
+minibatch, with frozen BatchNorm and unscaled surviving branches.
+We report each checkpoint's mean accuracy over five
+passes (seeds 42--46), without prediction ensembling.
+
+We additionally compare with DepGraph under a matched budget of 150
+training epochs per pruned model. For DepGraph, this includes any
+pretraining and subsequent training stages; our one-shot procedure uses
+60 epochs of mask search and 90 epochs of recovery. Training our shared
+dense validation reference incurs an additional setup cost outside this
+per-model budget. Matching epoch counts does not imply equal
+computational cost.
+
+TODO: FLOPS
+\subsection{Evaluation Metrics}
+For the main experiments, we report test top-1 accuracy at
+validation-selected checkpoints.
+For the Baseline, our method, DepGraph and AutoPruner, we count
+parameters in the fixed network used for testing.
+ConvNet-AIG reports mean active counts over test images on
+TinyImageNet-200 and validation images on CIFAR-10.
+Stochastic Depth counts are expectations over minibatch masks;
+test inference follows the protocols described above.
+
+Reported FLOP counts describe a single forward pass per image at the
+evaluation input resolution. For structurally pruned models, we count
+operations in the physically compact network. We sum multiply--accumulate
+operations (MACs) in convolutional and linear layers and count each
+multiplication and addition separately, giving
+$\mathrm{FLOPs}=2\,\mathrm{MACs}$.
+Bias additions, BatchNorm, activation functions, pooling, residual
+additions and channel-indexing operations are excluded.
+
+\section{Results and Analysis}
+\subsection{MobileNetV2 on TinyImageNet-200}
+
+%%% >>> BEGIN [MBV2-TIN] MobileNetV2 + TinyImageNet-200 >>>
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/mobilenetv2_tinyimagenet200_tradeoff.pdf}
+\caption{MobileNetV2 on TinyImageNet-200. Accuracy--size trade-off
+for fixed networks, including all seven one-pass settings and ten
+iterative recovery models of our method. Fixed networks use physical
+parameter counts. Dynamic methods retain all 2.48M backbone parameters;
+active counts are test means for AIG and expectations for SD.
+Training budgets differ.}
+\Description{\colorbox{red}{TODO: Delete?}One plot compares iterative and one-pass MobileNetV2 pruning,
+AutoPruner, DepGraph, the dense baseline, AIG and SD. Fixed networks use
+physical parameter counts; AIG and SD use active counts.}
+\label{fig:mbv2-tin-tradeoff}
+\end{figure*}
+
+\input{generated/mobilenet_pruning_table}
+
+\paragraph{Iterative channel pruning.}
+\text{TODO: rm numbers and details, keep only useful}
+Figure~\ref{fig:mbv2-tin-tradeoff} and
+Table~\ref{tab:mbv2-tin-all} show the accuracy--size trade-off
+of all methods. The dense Baseline reaches 71.6\% accuracy
+with 2.48M parameters.
+
+\emph{Mild compression.} The first two cycles of our method
+remove 9.9\% and 18.7\% of the parameters, with accuracy
+losses of 0.4 and 1.6 percentage points, respectively.
+At 2.015M parameters, our model reaches 70.0\% accuracy,
+matching DepGraph at 2.185M. The closest AutoPruner model
+by parameter count reaches 68.9\% at 1.900M.
+
+Stochastic Depth reaches 71.8\% at a reported expected active count
+of 2.2M under sampled test masks. ConvNet-AIG stays
+within 0.3 percentage points of the Baseline for $t\geq0.7$,
+with test-mean active counts of 97.7--99.2\% of its parameters.
+Both retain all 2.48M parameters in storage.
+
+\emph{Stronger compression.} Our final model reaches 65.8\%
+accuracy at 1.584M parameters. AutoPruner is more accurate
+at a similar size, reaching 66.8\% at 1.599M.
+Below 1.5M parameters in Figure~\ref{fig:mbv2-tin-tradeoff},
+only AutoPruner and DepGraph provide comparison points.
+ AutoPruner gives the strongest observed
+accuracy--size trade-off in this range, reaching 64.5\%
+at 1.300M, compared with DepGraph's 59.2\% at 1.423M.
+%%% <<< END [MBV2-TIN] <<<
+
+\paragraph{Single-pass channel pruning.}
+The seven one-shot MobileNetV2 models in
+Figure~\ref{fig:mbv2-tin-tradeoff} and
+Table~\ref{tab:mbv2-tin-all} span 1.262--2.235M
+parameters and 60.7--71.1\% reported test accuracy. At nearly the
+same size, the one-shot model reaches 69.5\% at 2.013M,
+compared with 70.0\% at 2.015M on the existing iterative
+trajectory; at 1.813M it reaches 68.4\%, compared with 68.3\%
+at 1.817M. These observations do not show a consistent advantage
+for either procedure.
+
+\subsection{ResNet-50 on CIFAR-10}
+
+%%% >>> BEGIN [RN50-C10] >>>
+\input{resnet_results}
+%%% <<< END [RN50-C10] <<<
+
+\input{notebook_results}
+
+\section{TODO}
+\text{TODO: add part 3.1: analysis of method (Kirill)}
+
+\text{TODO: add part 3.2: adaptive lambda effect (Grigorii)}
+\subsection{Effect of Adaptive Sparsity Scheduling}
+% \label{sec:adaptive-lambda-effect}
+
+% Figure~\ref{fig:adaptive-fixed-lambda} compares the accuracy--size
+% trade-offs obtained with adaptive and fixed sparsity coefficients.
+
+% \begin{figure*}[t]
+%   \centering
+%   \includegraphics[width=\textwidth]{figures/fixed_lambda_comparison_20261205.png}
+%   \caption{ResNet-50 on CIFAR-10: adaptive versus fixed sparsity
+%     coefficients. Test accuracy and physical parameter counts are
+%     measured after recovery. Fixed coefficients are
+%     $\lambda\in\{0.1,0.25,0.5,1,2\}$.
+%     The adaptive series combines different search settings;
+%     the comparison is exploratory.}
+%   \Description{Test accuracy versus physical parameter count
+%     for eight adaptive-scheduling runs and five fixed-coefficient runs.}
+%   \label{fig:adaptive-fixed-lambda}
+% \end{figure*}
+
+
+
+% \section{Ablation Studies}
+\text{TODO: planned ablations: Weight inheritance,Internal and output channel gates, different fixed lambda vs ours, on/off stochastic}
+% \input{resnet_ablation}
+% \input{beta_ablation}
+
+
+\section{Comparsion of different parameters (TODO: rename)}
+text{TODO: Effect of entropy regularization, different params of scheduling}
+
+\input{ablation_section}
+
+\section{Discussion}
+\subsection{Limitations}
+\subsection{Future Work}
+
+\section{Conclusion}
+Conclusion text.
+
+%%
+%% Acknowledgments
+%%
+\begin{acks}
+Acknowledgments text.
+\end{acks}
+
+%%
+%% Bibliography
+%%
+%%% >>> BEGIN [MBV2-TIN] MobileNetV2 + TinyImageNet-200 >>>
+%%% <<< END [MBV2-TIN] <<<
+\clearpage
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{sample-base}
+
+%%
+%% Appendices
+%%
+\clearpage
+\appendix
+\section{Additional Methodological Details}
+\label{app:method-details}
+
+\subsection{Variational Objective and Regularization Details}
+\label{app:variational-details}
+
+\paragraph{ELBO derivation.}
+We model channel masks as latent variables with a factorized
+Bernoulli prior $p_{\boldsymbol\pi}(\mathbf g)$.
+Marginalizing over all possible masks gives
+\begin{equation}
+p_{\theta,\boldsymbol\pi}(\mathbf y\mid\mathbf x)
+=
+\sum_{\mathbf g}
+p_\theta(\mathbf y\mid\mathbf x,\mathbf g)
+p_{\boldsymbol\pi}(\mathbf g).
+\end{equation}
+
+Introducing the variational distribution $q_\phi(\mathbf g)$
+and applying Jensen's inequality, we obtain
+\begin{equation}
+\begin{aligned}
+\log p_{\theta,\boldsymbol\pi}(\mathbf y\mid\mathbf x)
+={}&
+\log\mathbb E_{q_\phi(\mathbf g)}
+\left[
+\frac{
+p_\theta(\mathbf y\mid\mathbf x,\mathbf g)
+p_{\boldsymbol\pi}(\mathbf g)
+}{
+q_\phi(\mathbf g)
+}
+\right]
+\\
+\geq{}&
+\mathbb E_{q_\phi(\mathbf g)}
+\left[
+\log p_\theta(\mathbf y\mid\mathbf x,\mathbf g)
+\right]
+\\
+&-
+\operatorname{KL}
+\left(
+q_\phi(\mathbf g)
+\,\Vert\,
+p_{\boldsymbol\pi}(\mathbf g)
+\right).
+\end{aligned}
+\end{equation}
+This yields the ELBO in Eq.~\eqref{eq:channel-elbo}.
+
+\paragraph{Bernoulli KL decomposition.}
+For a single gate with activation probability $r$
+and prior probability $\pi$, the KL divergence is
+\begin{equation}
+\begin{aligned}
+&\operatorname{KL}
+\left(
+\operatorname{Bern}(r)
+\,\Vert\,
+\operatorname{Bern}(\pi)
+\right)
+\\
+&=
+r\log\frac{r}{\pi}
++
+(1-r)\log\frac{1-r}{1-\pi}
+\\
+&=
+-H(r)
++
+r\log\frac{1-\pi}{\pi}
+-
+\log(1-\pi),
+\end{aligned}
+\end{equation}
+where
+\[
+H(r)=-r\log r-(1-r)\log(1-r).
+\]
+
+We parameterize the prior probability as
+\begin{equation}
+\pi_{l,c}
+=
+\sigma\left(
+-\frac{\lambda w_{l,c}}{\beta}
+\right),
+\qquad \beta>0.
+\end{equation}
+Consequently,
+\begin{equation}
+\beta\log
+\frac{1-\pi_{l,c}}{\pi_{l,c}}
+=
+\lambda w_{l,c}.
+\end{equation}
+
+Substituting this expression into the Bernoulli KL
+and multiplying by $\beta$ yields
+\begin{equation}
+\begin{aligned}
+&\beta\operatorname{KL}
+\left(
+\operatorname{Bern}(r_{l,c})
+\,\Vert\,
+\operatorname{Bern}(\pi_{l,c})
+\right)
+\\
+&=
+-\beta H(r_{l,c})
++\lambda w_{l,c}r_{l,c}
+-\beta\log(1-\pi_{l,c}).
+\end{aligned}
+\end{equation}
+
+Since both distributions factorize over channels,
+their KL divergence decomposes into a sum of
+individual Bernoulli divergences:
+\begin{equation}
+\begin{aligned}
+&\beta\operatorname{KL}
+\left(
+q_\phi(\mathbf g)
+\,\Vert\,
+p_{\boldsymbol\pi}(\mathbf g)
+\right)
+\\
+&=
+-\beta\sum_{l,c}H(r_{l,c})
++\lambda\sum_{l,c}w_{l,c}r_{l,c}
+\\
+&\quad
+-\beta\sum_{l,c}\log(1-\pi_{l,c}).
+\end{aligned}
+\end{equation}
+
+For fixed $\beta$ and $\lambda$, the final term
+is independent of the trainable parameters.
+Therefore, minimizing the entropy--sparsity
+regularizer is equivalent, up to an additive
+constant, to minimizing the weighted KL divergence
+in Eq.~\eqref{eq:regularizer-as-kl}.
+
+\paragraph{Group-wise sparsity normalization.}
+In our implementation, channel probabilities are
+averaged within each gate group, and the resulting
+group averages are weighted equally:
+\begin{equation}
+S(\mathbf r)
+=
+\frac{1}{M}
+\sum_{j=1}^{M}
+\frac{1}{C_j}
+\sum_{c\in\mathcal C_j}r_{j,c},
+\end{equation}
+where $M$ is the number of gate groups,
+$\mathcal C_j$ is the set of eligible channels
+in group $j$, and $C_j=|\mathcal C_j|$.
+
+This corresponds to the channel weights
+\begin{equation}
+w_{j,c}=\frac{1}{MC_j},
+\qquad c\in\mathcal C_j.
+\end{equation}
+
+The normalization gives each gate group equal
+contribution to the sparsity penalty, regardless
+of its width. Thus, $S(\mathbf r)$ measures
+normalized expected channel activity rather than
+the exact parameter count or computational cost.
+
+The groups and their normalization factors are
+fixed within each search phase but may change
+between iterative pruning cycles.
+
+\subsection{Gumbel Sampling and Straight-Through Gradients}
+\label{app:gumbel-estimator}
+
+Let $a_{l,c}=a_{l,c}^{(1)}-a_{l,c}^{(0)}$
+and draw independent
+$\epsilon_{l,c}^{(0)},\epsilon_{l,c}^{(1)}
+\sim\operatorname{Gumbel}(0,1)$. We use
+\begin{equation}
+\begin{aligned}
+g_{l,c}^{\mathrm{hard}}
+&=\mathbf 1\!\left[
+ a_{l,c}+\epsilon_{l,c}^{(1)}-\epsilon_{l,c}^{(0)}>0
+\right],\\
+\widetilde g_{l,c}
+&=\sigma\!\left(
+\frac{a_{l,c}+\epsilon_{l,c}^{(1)}-\epsilon_{l,c}^{(0)}}{T}
+\right),
+\end{aligned}
+\end{equation}
+where $T>0$ is the relaxation temperature. Equation
+\eqref{eq:straight-through-gates} makes the forward gate exactly
+binary while differentiating through $\widetilde g_{l,c}$.
+The same learned probabilities are shared across inputs; the
+Gumbel noise can be sampled independently for each example.
+The straight-through gradient is biased.
+
+\subsection{Pruning and Recovery Protocols}
+\label{app:pruning-protocol}
+
+\paragraph{One-shot ResNet-50.}
+The search lasts $T_s$ epochs and uses the controller in
+Eq.~\eqref{eq:one-shot-controller}. Its first $W$ epochs are warmup;
+the controller is also inactive until a full $w$-epoch gap window
+exists. In the default configuration, $W=10$, $w=3$,
+$\lambda_0=10^{-3}$, and the clipping bounds are
+$[\lambda_{\min},\lambda_{\max}]=[10^{-8},80]$.
+The automatic step is calculated once as
+\[
+\eta=
+\frac{\log(\lambda_{\mathrm{target}}/\lambda_0)}
+{\lfloor T_s/3-W\rfloor},
+\qquad\lambda_{\mathrm{target}}=10.
+\]
+This expression assumes
+$\lfloor T_s/3-W\rfloor\geq1$ and
+$\lambda_{\min}\leq\lambda_0<\lambda_{\mathrm{target}}
+\leq\lambda_{\max}$.
+
+Let $\mathcal T=\{\lfloor T_s/2\rfloor+1,\ldots,T_s\}$
+be the candidate search epochs. At each $t\in\mathcal T$, the
+operator $\operatorname{MakeMask}_{\geq1}(\phi_t)$ retains channels
+with $r_{l,c,t}>0.5$, or the maximum-probability channel if a
+group would otherwise be empty. We compute fixed-mask validation
+accuracy $A_t^{\mathrm{mask}}$ without updating weights or
+BatchNorm statistics, and determine the physical parameter count
+$P_t=\operatorname{Params}(\mathbf m_t)$ without constructing
+each candidate compact model. The feasible set is
+\begin{equation}
+\mathcal F=\left\{t\in\mathcal T:
+ A_t^{\mathrm{mask}}\geq A_{T_s}^{\mathrm{ref}}-\delta_h
+\right\}.
+\end{equation}
+If $\mathcal F\neq\varnothing$, we choose
+$t^*\in\arg\min_{t\in\mathcal F}P_t$; otherwise, we choose
+$t^*\in\arg\max_{t\in\mathcal T}A_t^{\mathrm{mask}}$.
+We physically compact the selected architecture, inherit
+its surviving weights and BatchNorm state, recalibrate
+BatchNorm on training batches, and run $T_r$ recovery epochs
+with a fresh optimizer and scheduler. The recovery checkpoint
+is selected using validation accuracy.
+
+\paragraph{Iterative MobileNetV2.}
+Each cycle trains gates, updates a cumulative set of pruned
+channels, and recovers a compact model. In the reported setting,
+gate-group sizes $C_j$ in Eq.~\eqref{eq:shared-gate-regularizers}
+count channels not yet permanently removed. The controller
+compares its recent gated-model accuracy with a dense reference
+using a different gap estimator and an adaptive log-step.
+After search, eligible channels with $r_{j,c}<0.95$ are
+ranked by ascending probability. Channels are removed subject
+to a cumulative within-cycle budget of 10\% of the full gated
+model's parameters, and at least one channel is retained per
+group. Search and recovery restart from the specified
+pretrained weights, while the cumulative pruning mask carries
+across cycles. Numerical training budgets and preprocessing
+are reported in the experimental setup.
+
+\paragraph{Normalization.}
+The theoretical weights $w_{l,c}$ in
+Eq.~\eqref{eq:pruning-objective} equal $1/(MC_j)$ for a
+channel in group $j$. Within one-shot ResNet-50 search,
+$C_j$ is the original width; for iterative MobileNetV2,
+$C_j$ is the width remaining after previous pruning cycles.
+Thus $\lambda$ values should be interpreted together with
+the specified normalization, and cannot be compared directly
+across different normalization conventions.
+
+\begin{algorithm*}[t]
+\caption{One-shot accuracy-guided channel pruning for ResNet-50.}
+\label{alg:accuracy-guided-pruning}
+\begin{algorithmic}[1]
+\REQUIRE Network $f_\theta$, training and validation data;
+ dense reference accuracies $\{A_t^{\mathrm{ref}}\}_{t=1}^{T_s}$;
+ budgets $T_s,T_r$; tolerances $\delta_s,\delta_h$.
+\STATE Initialize network and gate parameters; set $\lambda_1\gets\lambda_0$.
+\FOR{$t=1,\ldots,T_s$}
+  \STATE Train gated network for one epoch with $\lambda_t$;
+   measure $A_t$ and save $(\theta_t,\phi_t)$.
+  \STATE Update $\lambda_{t+1}$ using
+   Eq.~\eqref{eq:one-shot-controller} after warmup and window completion.
+\ENDFOR
+\STATE $\mathcal T\gets\{\lfloor T_s/2\rfloor+1,\ldots,T_s\}$.
+\FOR{$t\in\mathcal T$}
+  \STATE $\mathbf m_t\gets\operatorname{MakeMask}_{\geq1}(\phi_t)$.
+  \STATE Evaluate fixed-mask validation accuracy
+   $A_t^{\mathrm{mask}}$ and physical size $P_t$.
+\ENDFOR
+\STATE $\mathcal F\gets\{t\in\mathcal T:
+ A_t^{\mathrm{mask}}\geq A_{T_s}^{\mathrm{ref}}-\delta_h\}$.
+\STATE Select $t^*$ minimizing $P_t$ over $\mathcal F$ if feasible;
+ otherwise maximize $A_t^{\mathrm{mask}}$ over $\mathcal T$.
+\STATE Physically compact $(\theta_{t^*},\mathbf m_{t^*})$;
+ inherit surviving weights and BatchNorm state.
+\STATE Recalibrate BatchNorm and recover for $T_r$ epochs
+ with a new optimizer and scheduler.
+\RETURN The recovery checkpoint with the highest validation accuracy.
+\end{algorithmic}
+\end{algorithm*}
+
+
+\input{implementation_mobilenetv2}
+\input{implementation_resnet50}
+\input{shared_loss}
+
+\section{Additional Experiments}
+\subsection{Detailed Results}
+
+Table~\ref{tab:mbv2-tin-full} retains all MobileNetV2 settings and
+results underlying Figure~\ref{fig:mbv2-tin-tradeoff};
+Table~\ref{tab:mbv2-tin-all} includes all seven additional one-pass settings.
+
+\begin{table}[!t]
+\caption{Complete MobileNetV2 results on TinyImageNet-200. Shares and accuracy changes
+are relative to the dense Baseline (2{,}480{,}072 parameters);
+pp denotes percentage points. $\dagger$: test-mean active parameters
+for ConvNet-AIG; analytical expected active parameters for Stochastic
+Depth. Both store 2.48M parameters; Stochastic Depth skips closed residual
+branches at test time.}
+\label{tab:mbv2-tin-full}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2pt}
+\renewcommand{\arraystretch}{0.88}
+\sisetup{mode=text, reset-text-series=false, retain-explicit-plus=true}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}l
+  S[table-format=1.3] S[table-format=3.1]
+  S[table-format=2.1] S[table-format=+2.1]@{}}
+\toprule
+\multicolumn{5}{@{}l}{\textbf{Baseline}} \\
+\textbf{Model} & \multicolumn{1}{c}{\textbf{Params}} & \multicolumn{1}{c}{\textbf{Params}} & \multicolumn{1}{c}{\textbf{Test acc.}} & \multicolumn{1}{c}{\textbf{Acc. change}} \\
+{} & \multicolumn{1}{c}{\textbf{(M)}} & \multicolumn{1}{c}{\textbf{(\% of dense)}} & \multicolumn{1}{c}{\textbf{(\%)}} & \multicolumn{1}{c}{\textbf{(pp)}} \\[1pt]
+dense & 2.480 & 100.0 & 71.6 & 0.0 \\
+\midrule
+\multicolumn{5}{@{}l}{\textbf{Ours}} \\
+\textbf{Pruning} & \multicolumn{1}{c}{\textbf{Params}} & \multicolumn{1}{c}{\textbf{Params}} & \multicolumn{1}{c}{\textbf{Test acc.}} & \multicolumn{1}{c}{\textbf{Acc. change}} \\
+\textbf{cycle} & \multicolumn{1}{c}{\textbf{(M)}} & \multicolumn{1}{c}{\textbf{(\% of dense)}} & \multicolumn{1}{c}{\textbf{(\%)}} & \multicolumn{1}{c}{\textbf{(pp)}} \\[1pt]
+1 & 2.235 & 90.1 & 71.2 & -0.4 \\
+2 & 2.015 & 81.3 & 70.0 & -1.6 \\
+3 & 1.817 & 73.3 & 68.3 & -3.3 \\
+4 & 1.725 & 69.5 & 67.6 & -4.0 \\
+5 & 1.676 & 67.6 & 66.6 & -5.0 \\
+6 & 1.642 & 66.2 & 66.3 & -5.3 \\
+7 & 1.620 & 65.3 & 65.9 & -5.7 \\
+8 & 1.605 & 64.7 & 65.7 & -5.9 \\
+9 & 1.593 & 64.2 & 65.7 & -5.9 \\
+\bfseries 10 (final) & \bfseries 1.584 & \bfseries 63.8 & \bfseries 65.8 & \bfseries -5.8 \\
+\midrule
+\multicolumn{5}{@{}l}{\textbf{DepGraph (random importance)}} \\
+\textbf{Target FLOPs} & \multicolumn{1}{c}{\textbf{Params}} & \multicolumn{1}{c}{\textbf{Params}} & \multicolumn{1}{c}{\textbf{Test acc.}} & \multicolumn{1}{c}{\textbf{Acc. change}} \\
+\textbf{speedup} & \multicolumn{1}{c}{\textbf{(M)}} & \multicolumn{1}{c}{\textbf{(\% of dense)}} & \multicolumn{1}{c}{\textbf{(\%)}} & \multicolumn{1}{c}{\textbf{(pp)}} \\[1pt]
+$\times1.05$ & 2.354 & 94.9 & 71.1 & -0.5 \\
+$\times1.1$ & 2.185 & 88.1 & 70.0 & -1.6 \\
+$\times1.25$ & 1.936 & 78.1 & 67.3 & -4.3 \\
+$\times1.5$ & 1.423 & 57.4 & 59.2 & -12.4 \\
+$\times2.0$ & 1.212 & 48.9 & 48.7 & -22.9 \\
+\midrule
+\multicolumn{5}{@{}l}{\textbf{AutoPruner}} \\
+\textbf{Target channel} & \multicolumn{1}{c}{\textbf{Params}} & \multicolumn{1}{c}{\textbf{Params}} & \multicolumn{1}{c}{\textbf{Test acc.}} & \multicolumn{1}{c}{\textbf{Acc. change}} \\
+\textbf{keep ratio} & \multicolumn{1}{c}{\textbf{(M)}} & \multicolumn{1}{c}{\textbf{(\% of dense)}} & \multicolumn{1}{c}{\textbf{(\%)}} & \multicolumn{1}{c}{\textbf{(pp)}} \\[1pt]
+0.1809 & 1.000 & 40.3 & 59.2 & -12.4 \\
+0.3469 & 1.300 & 52.4 & 64.5 & -7.1 \\
+0.5125 & 1.599 & 64.5 & 66.8 & -4.8 \\
+0.6792 & 1.900 & 76.6 & 68.9 & -2.7 \\
+0.8452 & 2.200 & 88.7 & 68.9 & -2.7 \\
+\midrule
+\multicolumn{5}{@{}l}{\textbf{Stochastic Depth\,\textsuperscript{$\dagger$}}} \\
+\textbf{Survival} & \multicolumn{1}{c}{\textbf{Active params}} & \multicolumn{1}{c}{\textbf{Params}} & \multicolumn{1}{c}{\textbf{Test acc.}} & \multicolumn{1}{c}{\textbf{Acc. change}} \\
+\textbf{prob. $p_L$} & \multicolumn{1}{c}{\textbf{(M)}} & \multicolumn{1}{c}{\textbf{(\% of dense)}} & \multicolumn{1}{c}{\textbf{(\%)}} & \multicolumn{1}{c}{\textbf{(pp)}} \\[1pt]
+0.000 & 1.605 & 64.7 & 62.2 & -9.4 \\
+0.109 & 1.700 & 68.5 & 64.3 & -7.3 \\
+0.451 & 2.000 & 80.6 & 70.1 & -1.5 \\
+0.680 & 2.200 & 88.7 & 71.8 & +0.2 \\
+1.000 & 2.480 & 100.0 & 71.7 & +0.1 \\
+\midrule
+\multicolumn{5}{@{}l}{\textbf{ConvNet-AIG\,\textsuperscript{$\dagger$}}} \\
+\textbf{Target} & \multicolumn{1}{c}{\textbf{Active params}} & \multicolumn{1}{c}{\textbf{Params}} & \multicolumn{1}{c}{\textbf{Test acc.}} & \multicolumn{1}{c}{\textbf{Acc. change}} \\
+\textbf{rate $t$} & \multicolumn{1}{c}{\textbf{(M)}} & \multicolumn{1}{c}{\textbf{(\% of dense)}} & \multicolumn{1}{c}{\textbf{(\%)}} & \multicolumn{1}{c}{\textbf{(pp)}} \\[1pt]
+0.01 & 1.845 & 74.4 & 61.7 & -9.9 \\
+0.05 & 1.864 & 75.1 & 62.7 & -8.9 \\
+0.1 & 1.913 & 77.1 & 62.8 & -8.8 \\
+0.2 & 2.033 & 82.0 & 65.0 & -6.6 \\
+0.3 & 2.108 & 85.0 & 66.3 & -5.3 \\
+0.4 & 2.289 & 92.3 & 68.2 & -3.4 \\
+0.5 & 2.360 & 95.1 & 69.2 & -2.4 \\
+0.6 & 2.411 & 97.2 & 70.3 & -1.3 \\
+0.7 & 2.423 & 97.7 & 71.3 & -0.3 \\
+0.8 & 2.457 & 99.1 & 71.7 & +0.1 \\
+0.9 & 2.459 & 99.2 & 71.6 & 0.0 \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\input{notebook_results_tables}
+
+\subsection{Detailed Ablation Results}
+\label{app:ablation-results}
+\input{ablation_results_tables}
+
+\subsection{Method Hyperparameters}
+
+Table~\ref{tab:method-hyperparameters} summarizes the available
+method-specific settings. In this table, $\dagger$ marks the remaining
+config defaults that require verification against the reported runs.
+\input{method_hyperparameters_template}
+\input{method_hyperparameter_descriptions}
+
+\end{document}
+%% End of file
+
+
