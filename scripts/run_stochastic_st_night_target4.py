@@ -1,4 +1,4 @@
-"""Search at most12candidates; recover/test only in-window models; stop after4."""
+"""Search the bounded candidate grid; recover/test in-window models; stop after4."""
 import argparse
 import csv
 import json
@@ -19,22 +19,39 @@ from net_complexity.training.one_shot_progress import progress_style,progress_pr
 DEFAULT=ROOT/"configs/experiment/pruning_v3/night_target4_candidates12.yaml"
 
 
+QUALITY8_PROTOCOL="pruning_v3_large_quality_target4_candidates8_v1"
+QUALITY8_CONFIG=ROOT/"configs/experiment/pruning_v3/large_quality8_candidates.yaml"
+
+
 def load_manifest(path=DEFAULT):
     m=yaml.safe_load(Path(path).read_text())
-    queue.require(m["protocol"]=="pruning_v3_night_target4_wide_v2" and m["config"]=="experiment/pruning_v3/stochastic_st_night_target4"
+    quality=m["protocol"]==QUALITY8_PROTOCOL
+    expected_protocol=QUALITY8_PROTOCOL if quality else "pruning_v3_night_target4_wide_v2"
+    expected_config="experiment/pruning_v3/stochastic_st_large_quality8" if quality else "experiment/pruning_v3/stochastic_st_night_target4"
+    count=8 if quality else 12
+    queue.require(m["protocol"]==expected_protocol and m["config"]==expected_config
                   and m["seed"]==42 and m["target_completed_models"]==4
-                  and m["max_searches"]==len(m["candidates"])==12,"Expected12candidates and4completed models")
+                  and m["max_searches"]==len(m["candidates"])==count,"Unexpected candidate count or study identity")
     queue.require(m["parameter_window"]=={"minimum":17500000,"maximum":23000000},"Expected17.5-23.0M inclusive window")
-    queue.require((m["search_epochs"],m["recovery_epochs"],m["soft_drop"],m["warmup"],m["cpu_threads"])
-                  ==(60,90,.00025,10,8),"Common training/search recipe changed")
+    queue.require((m["search_epochs"],m["recovery_epochs"],m["warmup"],m["cpu_threads"])
+                  ==(60,90,10,8),"Common training/search recipe changed")
     queue.require(m["candidate_order_seed"] == 20261207, "Candidate order seed changed")
-    signatures={(r["lambda_init"],r["gate_init"],r["hard_drop"]) for r in m["candidates"]}
-    expected={(a,g,h) for a in (.001,.01) for g in ("paper_resnet50","paper_resnet50_p88","paper_resnet50_p73") for h in (.0032,.0036)}
-    queue.require(signatures==expected and len({r["id"] for r in m["candidates"]})==12,"Expected the full distinct12point grid")
+    if quality:
+        signatures={(r["lambda_init"],r["gate_init"],r["soft_drop"],r["hard_drop"]) for r in m["candidates"]}
+        expected={(a,"paper_resnet50",s,h) for a in (.0003,.001) for s in (.000125,.00025) for h in (.0031,.0036)}
+    else:
+        queue.require(m["soft_drop"]==.00025,"Common soft threshold changed")
+        signatures={(r["lambda_init"],r["gate_init"],r["hard_drop"]) for r in m["candidates"]}
+        expected={(a,g,h) for a in (.001,.01) for g in ("paper_resnet50","paper_resnet50_p88","paper_resnet50_p73") for h in (.0032,.0036)}
+    queue.require(signatures==expected and len({r["id"] for r in m["candidates"]})==count,"Expected the full distinct candidate grid")
+    fields={"id","lambda_init","gate_init","hard_drop"}|({"soft_drop"} if quality else set())
     for row in m["candidates"]:
-        queue.require(set(row)=={"id","lambda_init","gate_init","hard_drop"}
-                      and row["id"].replace("_", "").isalnum(),"Invalid candidate fields/id")
+        queue.require(set(row)==fields and row["id"].replace("_", "").isalnum(),"Invalid candidate fields/id")
     return m
+
+
+def soft_drop(manifest,row):
+    return row["soft_drop"] if "soft_drop" in row else manifest["soft_drop"]
 
 
 def in_window(parameters,manifest):
@@ -45,7 +62,7 @@ def in_window(parameters,manifest):
 def configured(manifest,row,dense,device="cuda:0"):
     cfg=compose_config(manifest["config"],[f"model.lambda_coef={row['lambda_init']}",
         f"training_arguments.adaptive_lambda.alpha_init={row['lambda_init']}",
-        f"training_arguments.adaptive_lambda.soft_drop={manifest['soft_drop']}",
+        f"training_arguments.adaptive_lambda.soft_drop={soft_drop(manifest,row)}",
         f"training_arguments.adaptive_lambda.hard_drop={row['hard_drop']}",
         f"model.gumbel_init_mode={row['gate_init']}"],dense_source=dense)
     cfg.device=device
@@ -57,7 +74,7 @@ def persist(output,state):
     queue.write_json(output/"night_state.json",state)
     rows=[]
     for record in state["candidates"]:
-        rows.append({k:record.get(k) for k in ("id","lambda_init","gate_init","hard_drop","status",
+        rows.append({k:record.get(k) for k in ("id","lambda_init","gate_init","soft_drop","hard_drop","status",
             "physical_parameters","search_validation_accuracy","selected_search_epoch","fallback_used",
             "recovery_validation_accuracy","test_accuracy")})
     path=output/"night_comparison.csv";temporary=path.with_suffix(".csv.tmp")
@@ -117,7 +134,7 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
             check_recovery(recovery,configs[row["id"]],review)
     state={"status":"running","target_completed_models":4,"completed_models":[],"searches_completed":0,
            "parameter_window":manifest["parameter_window"],"test_based_acceptance":False,
-           "candidates":[{**row,"status":"not_attempted"} for row in manifest["candidates"]]}
+           "candidates":[{**row,"soft_drop":soft_drop(manifest,row),"status":"not_attempted"} for row in manifest["candidates"]]}
     persist(output,state)
     try:
         for row,record in zip(manifest["candidates"],state["candidates"]):
@@ -126,7 +143,7 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
             source=output/identifier/"internal/search";recovery=output/identifier/"internal/recovery"
             record["status"]="searching";persist(output,state)
             print(f"[night] {identifier}: lambda_init={row['lambda_init']}, gate_init={row['gate_init']}, "
-                  f"hard={row['hard_drop']}; {'reuse completed search' if source.exists() else 'search60'}",flush=True)
+                  f"soft={soft_drop(manifest,row)}, hard={row['hard_drop']}; {'reuse completed search' if source.exists() else 'search60'}",flush=True)
             with progress_profile(identifier):
                 if not source.exists():
                     trainer(cfg,source,search_only=True,bounded_checkpoints=True,keep_epoch_checkpoints=False)
@@ -160,7 +177,7 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
         state["training_epochs_attributed"]=60*state["searches_completed"]+90*len(state["completed_models"])
         persist(output,state)
         print(f"[night] {state['status']}: {len(state['completed_models'])}/4fullmodels, "
-              f"{state['searches_completed']}/12searches; results={output/'night_comparison.csv'}",flush=True)
+              f"{state['searches_completed']}/{manifest['max_searches']}searches; results={output/'night_comparison.csv'}",flush=True)
         return state
     except BaseException as exc:
         state.update(status="failed_or_interrupted",error=f"{type(exc).__name__}: {exc}")
@@ -178,8 +195,9 @@ def main(argv=None):
     args=parser.parse_args(argv);m=load_manifest(args.config)
     shared=args.shared_root.resolve();output=(args.output or shared/m["output"]).resolve()
     if args.dry_run:
-        plan={"target_full_models":4,"max_searches":12,"parameter_window":m["parameter_window"],
-            "minimum_training_epochs_if_first_four_qualify":600,"maximum_training_epochs":1080,
+        plan={"target_full_models":4,"max_searches":m["max_searches"],"parameter_window":m["parameter_window"],
+            "minimum_training_epochs_if_first_four_qualify":600,
+            "maximum_training_epochs":m["max_searches"]*m["search_epochs"]+m["target_completed_models"]*m["recovery_epochs"],
             "selection":"normal validation-selected search checkpoint, then physical parameter window only",
             "stop_after_four_recovery_and_tests":True,"candidates":m["candidates"]}
         print(json.dumps(plan,indent=2));return plan
@@ -199,7 +217,7 @@ def main(argv=None):
         queue.require(inputs["sha256"]==m["reference_sha256"] and inputs["initializer_model_state_hash"]==m["initializer_model_state_hash"],
                       "Immutable reference/initializer differs")
     if args.inspect:
-        print("All12recipes and immutable inputs verified; no training",flush=True);return
+        print(f"All{len(configs)}recipes and immutable inputs verified; no training",flush=True);return
     output.mkdir(parents=True,exist_ok=True)
     with queue.queue_lock(output),progress_style(heartbeat_seconds=120,detailed_epochs=False):
         return execute(m,output,reference_args.dense_source)

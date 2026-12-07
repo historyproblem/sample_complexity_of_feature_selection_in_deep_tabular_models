@@ -152,11 +152,17 @@ def validate_config(config):
                      "fixed search lambda must match the approved coefficient")
         if night:
             _require(not fixed and not timing and not weak_initial and inherited_stochastic
-                     and one["night_size_window_sweep"] in {"target4_v1", "target4_wide_v2"}, "Invalid night-size-window ablation")
+                     and one["night_size_window_sweep"] in {"target4_v1", "target4_wide_v2", "target4_quality8_v1"}, "Invalid night-size-window ablation")
+            quality_night = one["night_size_window_sweep"] == "target4_quality8_v1"
             wide_night = one["night_size_window_sweep"] == "target4_wide_v2"
-            night_modes = ({"paper_resnet50", "paper_resnet50_p88", "paper_resnet50_p73"} if wide_night
+            night_modes = ({"paper_resnet50"} if quality_night else
+                           {"paper_resnet50", "paper_resnet50_p88", "paper_resnet50_p73"} if wide_night
                            else {"paper_resnet50", "paper_resnet50_p95"})
-            night_lambdas = (.001, .01) if wide_night else (.001, .003, .01)
+            night_lambdas = (.0003, .001) if quality_night else (.001, .01) if wide_night else (.001, .003, .01)
+            if quality_night:
+                adaptive = plain["training_arguments"]["adaptive_lambda"]
+                _require(adaptive["soft_drop"] in (.000125, .00025)
+                         and adaptive["hard_drop"] in (.0031, .0036), "Large-quality threshold grid changed")
             _require(plain["model"]["gumbel_init_mode"] in night_modes,
                      "Night probes preserve the approved gate initializations")
             _require(plain["model"]["lambda_coef"] == plain["training_arguments"]["adaptive_lambda"]["alpha_init"]
