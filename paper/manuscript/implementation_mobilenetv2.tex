@@ -40,8 +40,7 @@ Each gate has an input-independent learnable logit with small random
 initialization perturbations. Training uses sampled ST masks;
 evaluation thresholds the opening probabilities. Initialization and
 evaluation settings are listed in Table~\ref{tab:method-hyperparameters}.
-The sampling temperature is $T=1$. Thus the calibration average in the Methodology
-section is simply $\overline r_{l,c}=r_{l,c}$.
+The sampling temperature is $T=1$.
 % Sources: MaskedGumbelLayer; MaskedGumbelInvertedResidual;
 % PrunedGumbelInvertedResidual; ours_iterative_channels configuration.
 
