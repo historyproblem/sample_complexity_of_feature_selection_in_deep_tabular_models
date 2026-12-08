@@ -80,7 +80,8 @@ creating another timestamp. Do not edit code/configs of an active queue.
 
 ## Fresh server, archives under data/, about ten hours available
 
-Use this after uploading the exact eight TinyImageNet zip parts and both baseline
+Use this after uploading the eight TinyImageNet parts (`part-a.sub-a` through
+`part-d.sub-b`; the dot before `sub` is significant) and both baseline
 archives to `data/`. The command installs the standard requirements BEFORE the
 launcher, joins/extracts TinyImageNet, and imports the existing MobileNet metadata
 without training. The ResNet launcher restores its original reference/zero-epoch

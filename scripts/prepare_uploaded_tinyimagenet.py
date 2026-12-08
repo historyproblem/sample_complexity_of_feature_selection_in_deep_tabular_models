@@ -7,7 +7,8 @@ import tempfile
 import zipfile
 
 EXPECTED_SHA256="6198c8ae015e2b3e007c7841da39ec069199b9aa3bfa943a462022fe5e43c821"
-PART_NAMES=[f"tiny-imagenet-200.zip.part-{a}-sub-{b}" for a in "abcd" for b in "ab"]
+PART_NAMES=[f"tiny-imagenet-200.zip.part-{a}.sub-{b}" for a in "abcd" for b in "ab"]
+LEGACY_PART_NAMES=[f"tiny-imagenet-200.zip.part-{a}-sub-{b}" for a in "abcd" for b in "ab"]
 
 
 def digest(path):
@@ -15,6 +16,18 @@ def digest(path):
     with path.open("rb") as stream:
         for chunk in iter(lambda:stream.read(1024*1024),b""):result.update(chunk)
     return result.hexdigest()
+
+
+def find_parts(data_dir):
+    """Use a complete known naming layout in the original byte order."""
+    data_dir=Path(data_dir)
+    for names in (PART_NAMES,LEGACY_PART_NAMES):
+        parts=[data_dir/name for name in names]
+        if all(p.is_file() for p in parts):return parts
+    found=sorted(p.name for p in data_dir.glob("tiny-imagenet-200*") if p.is_file())
+    raise FileNotFoundError(f"Missing uploaded parts in {data_dir}. Expected all8files named "
+                            "tiny-imagenet-200.zip.part-a.sub-a through part-d.sub-b "
+                            "(legacy part-a-sub-a also supported). Found: "+", ".join(found))
 
 
 def verify_tree(root,expected_images):
@@ -34,9 +47,7 @@ def prepare(data_dir,*,expected_sha256=EXPECTED_SHA256,expected_images=(100000,1
         return destination
     archive=data_dir/"tiny-imagenet-200.zip"
     if not archive.exists():
-        parts=[data_dir/name for name in PART_NAMES]
-        missing=[str(p) for p in parts if not p.is_file()]
-        if missing:raise FileNotFoundError("Missing uploaded parts: "+", ".join(missing))
+        parts=find_parts(data_dir)
         with tempfile.TemporaryDirectory(prefix=".tiny_join_",dir=data_dir) as temporary:
             joined=Path(temporary)/archive.name
             with joined.open("wb") as output:

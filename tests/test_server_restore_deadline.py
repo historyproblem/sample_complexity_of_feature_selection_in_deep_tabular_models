@@ -97,3 +97,28 @@ def test_cli_forwards_data_archive_and_deadline_without_training(tmp_path,monkey
                        "--reference-archive",str(archive),"--deadline-unix","36000"])
     assert result["status"]=="mock_only"
     assert seen=={"archive":archive.resolve(),"deadline":36000.0}
+
+
+
+def test_actual_uploaded_filenames_with_dot_are_not_derived_from_script_constant(tmp_path):
+    # Literal independent names reproduce the user's actual upload/screenshot.
+    names=["tiny-imagenet-200.zip.part-a.sub-a","tiny-imagenet-200.zip.part-a.sub-b",
+           "tiny-imagenet-200.zip.part-b.sub-a","tiny-imagenet-200.zip.part-b.sub-b",
+           "tiny-imagenet-200.zip.part-c.sub-a","tiny-imagenet-200.zip.part-c.sub-b",
+           "tiny-imagenet-200.zip.part-d.sub-a","tiny-imagenet-200.zip.part-d.sub-b"]
+    for name in names:(tmp_path/name).write_bytes(b'uploaded')
+    assert [p.name for p in tiny.find_parts(tmp_path)]==names
+
+
+def test_legacy_hyphen_names_still_join_in_order(tmp_path):
+    sha=write_parts(tmp_path)
+    for old,new in zip(tiny.PART_NAMES,tiny.LEGACY_PART_NAMES):(tmp_path/old).rename(tmp_path/new)
+    result=tiny.prepare(tmp_path,expected_sha256=sha,expected_images=(1,1))
+    assert (result/"train/n1/images/one.JPEG").read_bytes()==b'train'
+
+
+def test_missing_parts_diagnostic_shows_actual_existing_filenames(tmp_path):
+    (tmp_path/"tiny-imagenet-200.zip.part-a.sub-a").write_bytes(b'partial')
+    with pytest.raises(FileNotFoundError) as error:tiny.find_parts(tmp_path)
+    assert "Found: tiny-imagenet-200.zip.part-a.sub-a" in str(error.value)
+    assert str(tmp_path) in str(error.value)
