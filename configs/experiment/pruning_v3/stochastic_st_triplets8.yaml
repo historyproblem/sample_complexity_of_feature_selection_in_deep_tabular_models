@@ -1,0 +1,7 @@
+# @package _global_
+defaults:
+  - /experiment/pruning_v3/stochastic_st_inherited
+  - _self_
+
+one_shot:
+  night_size_window_sweep: night_triplets8_v1
