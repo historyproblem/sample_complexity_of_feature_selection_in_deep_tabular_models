@@ -23,6 +23,10 @@ ABLATION_PROTOCOL = "pruning_v3_size_ablations_60_90"
 FIXED_LAMBDA_GRIDS = ((0.0001, 0.001, 0.01, 0.1), (0.25, 0.5, 1.0, 2.0))
 FIXED_SEARCH_LAMBDAS = tuple(value for grid in FIXED_LAMBDA_GRIDS for value in grid)
 TIMING_ABLATION = "warmup_init_grid_v1"
+STEP_ABLATION = "lambda_5m_10m_v1"
+STEP_INITS = (0.01, 0.003, 0.001)
+STEP_VALUES = (0.6907755278982137, 0.9210340371976183)
+STEP_THRESHOLDS = {"5m": (0.01, 0.03), "10m": (0.00025, 0.0034)}
 HANDOFF_PROTOCOL = "pruning_v3_optimizer_scheduler_handoff_60_90"
 MAPPED_REPEATS_PROTOCOL = "pruning_v3_mapped_optimizer_fresh_scheduler_repeats2_60_90"
 QUALITY_RECOVERY_PROTOCOL = "pruning_v3_quality_recovery_single_60_90"
@@ -123,6 +127,9 @@ def validate_config(config):
             "search_scheduler_eta_min", "search_selection_last_epochs",
             "search_selection_bn_calibration_batches",
         }
+        step_grid = "lambda_step_ablation" in one
+        if step_grid:
+            _keys.add("lambda_step_ablation")
         if timing:
             _keys.add("lambda_timing_ablation")
         if night:
@@ -209,6 +216,17 @@ def validate_config(config):
         adaptive = plain["training_arguments"]["adaptive_lambda"]
         allowed_initial = (night_lambdas if night else (.0003, .0001) if weak_initial else
                            FIXED_SEARCH_LAMBDAS if fixed else ((0.001, 0.01) if timing else (0.001,)))
+        if step_grid:
+            _require(one["lambda_step_ablation"] == STEP_ABLATION and inherited_stochastic
+                     and not (night or timing or fixed or weak_initial)
+                     and plain["model"]["gumbel_init_mode"] == "paper_resnet50",
+                     "explicit step grid requires the original stochastic inherited recipe")
+            _require(adaptive["enabled"] is True and adaptive["control_mode"] == "accuracy_only"
+                     and adaptive["initial_search_warmup"] == 10 and adaptive["log_step"] in STEP_VALUES
+                     and plain["model"]["lambda_coef"] == adaptive["alpha_init"]
+                     and (adaptive["soft_drop"], adaptive["hard_drop"]) in STEP_THRESHOLDS.values(),
+                     "invalid explicit lambda step, initialization or threshold pair")
+            allowed_initial = STEP_INITS
         _require(adaptive["alpha_init"] in allowed_initial and adaptive["alpha_min"] == 1e-8
                  and adaptive["alpha_max"] == 80,
                  "size-ablation lambda initialization and bounds differ from the authorized study")
@@ -216,7 +234,7 @@ def validate_config(config):
             _require(plain["model"]["lambda_coef"] == adaptive["alpha_init"], "model/controller initial lambda differ")
         if not plain["accuracy_guided"]["smoke"]:
             allowed_warmup = (10, 15) if timing else (10,)
-            _require(adaptive["initial_search_warmup"] in allowed_warmup and adaptive["log_step"] == "auto"
+            _require(adaptive["initial_search_warmup"] in allowed_warmup and (step_grid or adaptive["log_step"] == "auto")
                      and adaptive["update_every_search_epochs"] == 1,
                      "size-ablation adaptive controller recipe changed")
     elif protocol in SEARCH_PROTOCOLS:

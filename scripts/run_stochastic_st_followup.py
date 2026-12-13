@@ -171,12 +171,12 @@ def configured(study, row, args):
 
 
 def timing_details(config):
-    """Resolve the same automatic step used by the 60-epoch training stage."""
+    """Resolve the numeric or automatic step used by the search stage."""
     from net_complexity.training.engine import _resolve_adaptive_lambda_log_step_init
     arguments = deepcopy(config.training_arguments)
     arguments.num_epochs = int(config.one_shot.search_epochs)
     adaptive = arguments.adaptive_lambda
-    step = _resolve_adaptive_lambda_log_step_init(arguments, OmegaConf.create({"log_step_init": "auto"}),
+    step = _resolve_adaptive_lambda_log_step_init(arguments, OmegaConf.create({"log_step_init": adaptive.log_step}),
         initial_lambda_coef=float(config.model.lambda_coef), warmup_epochs=int(adaptive.initial_search_warmup),
         update_every_epochs=int(adaptive.update_every_search_epochs))
     return {"lambda_init": float(config.model.lambda_coef), "warmup": int(adaptive.initial_search_warmup),

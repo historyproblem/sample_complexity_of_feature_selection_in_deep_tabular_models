@@ -1,7 +1,8 @@
-"""Search the bounded candidate grid; recover/test in-window models; stop after4."""
+"""Run a validated ResNet search, recovery and frozen-test queue."""
 import argparse
 import csv
 import json
+from itertools import product
 import os
 from pathlib import Path
 import sys
@@ -14,7 +15,9 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"scripts"))
 import run_stochastic_st_followup as queue
 import run_stochastic_st_full4 as fresh
-from net_complexity.training.one_shot_pruning_config import compose_config, validate_config
+from net_complexity.training.one_shot_pruning_config import (
+    STEP_ABLATION, STEP_INITS, STEP_THRESHOLDS, STEP_VALUES, compose_config, validate_config,
+)
 from net_complexity.training.one_shot_progress import progress_style,progress_profile
 
 DEFAULT=ROOT/"configs/experiment/pruning_v3/night_target4_candidates12.yaml"
@@ -24,8 +27,29 @@ QUALITY8_PROTOCOL="pruning_v3_large_quality_target4_candidates8_v1"
 QUALITY8_CONFIG=ROOT/"configs/experiment/pruning_v3/large_quality8_candidates.yaml"
 
 
+GRID_PROTOCOL = "pruning_v3_lambda_grid12_v1"
+GRID_CONFIG = ROOT / "configs/experiment/pruning_v3/lambda_grid12.yaml"
+
+
+def validate_grid(m):
+    queue.require(m["config"] == "experiment/pruning_v3/stochastic_st_inherited"
+                  and m["target_completed_models"] == m["max_searches"] == 12
+                  and m["parameter_window"] is None
+                  and (m["seed"], m["search_epochs"], m["recovery_epochs"], m["warmup"], m["cpu_threads"])
+                  == (42, 60, 90, 10, 8), "Invalid lambda grid schedule")
+    expected = []
+    for label, (step, initial) in zip("AEBCFD", product(STEP_VALUES, STEP_INITS)):
+        for size, (soft, hard) in STEP_THRESHOLDS.items():
+            expected.append(dict(id=f"{label}_{size}", gate_init="paper_resnet50",
+                                 lambda_init=initial, log_step=step, soft_drop=soft, hard_drop=hard))
+    queue.require(m["candidates"] == expected, "Expected ordered 3 x 2 lambda grid at both thresholds")
+    return m
+
+
 def load_manifest(path=DEFAULT):
     m=yaml.safe_load(Path(path).read_text())
+    if m["protocol"] == GRID_PROTOCOL:
+        return validate_grid(m)
     quality=m["protocol"]==QUALITY8_PROTOCOL
     expected_protocol=QUALITY8_PROTOCOL if quality else "pruning_v3_night_target4_wide_v2"
     expected_config="experiment/pruning_v3/stochastic_st_large_quality8" if quality else "experiment/pruning_v3/stochastic_st_night_target4"
@@ -56,16 +80,22 @@ def soft_drop(manifest,row):
 
 
 def in_window(parameters,manifest):
+    if manifest["protocol"] == GRID_PROTOCOL:
+        return True
     w=manifest["parameter_window"]
     return w["minimum"]<=parameters<=w["maximum"]
 
 
 def configured(manifest,row,dense,device="cuda:0"):
-    cfg=compose_config(manifest["config"],[f"model.lambda_coef={row['lambda_init']}",
+    overrides = [f"model.lambda_coef={row['lambda_init']}",
         f"training_arguments.adaptive_lambda.alpha_init={row['lambda_init']}",
         f"training_arguments.adaptive_lambda.soft_drop={soft_drop(manifest,row)}",
         f"training_arguments.adaptive_lambda.hard_drop={row['hard_drop']}",
-        f"model.gumbel_init_mode={row['gate_init']}"],dense_source=dense)
+        f"model.gumbel_init_mode={row['gate_init']}"]
+    if manifest["protocol"] == GRID_PROTOCOL:
+        overrides.extend([f"+one_shot.lambda_step_ablation={STEP_ABLATION}",
+                          f"training_arguments.adaptive_lambda.log_step={row['log_step']}"])
+    cfg = compose_config(manifest["config"], overrides, dense_source=dense)
     cfg.device=device
     validate_config(cfg)
     return cfg
@@ -74,10 +104,11 @@ def configured(manifest,row,dense,device="cuda:0"):
 def persist(output,state):
     queue.write_json(output/"night_state.json",state)
     rows=[]
+    extra = ("log_step",) if "log_step" in state["candidates"][0] else ()
     for record in state["candidates"]:
         rows.append({k:record.get(k) for k in ("id","lambda_init","gate_init","soft_drop","hard_drop","status",
             "physical_parameters","search_validation_accuracy","selected_search_epoch","fallback_used",
-            "recovery_validation_accuracy","test_accuracy")})
+            "recovery_validation_accuracy","test_accuracy")+extra})
     path=output/"night_comparison.csv";temporary=path.with_suffix(".csv.tmp")
     with temporary.open("w",newline="") as stream:
         writer=csv.DictWriter(stream,fieldnames=list(rows[0]));writer.writeheader();writer.writerows(rows)
@@ -137,7 +168,8 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
         if recovery.exists():
             queue.require(review is not None,"Recovery has no matching search")
             check_recovery(recovery,configs[row["id"]],review)
-    state={"status":"running","target_completed_models":4,"completed_models":[],"searches_completed":0,
+    target = manifest["target_completed_models"]
+    state={"status":"running","target_completed_models":target,"completed_models":[],"searches_completed":0,
            "parameter_window":manifest["parameter_window"],"test_based_acceptance":False,
            "candidates":[{**row,"soft_drop":soft_drop(manifest,row),"status":"not_attempted"} for row in manifest["candidates"]]}
     state["operational_time_budget"]={"deadline_unix":deadline_unix,
@@ -168,6 +200,8 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
             record["status"]="searching";persist(output,state)
             print(f"[night] {identifier}: lambda_init={row['lambda_init']}, gate_init={row['gate_init']}, "
                   f"soft={soft_drop(manifest,row)}, hard={row['hard_drop']}; {'reuse completed search' if source.exists() else 'search60'}",flush=True)
+            if "log_step" in row:
+                print(f"[night] {identifier}: log_step={row['log_step']}", flush=True)
             with progress_profile(identifier):
                 if not source.exists():
                     trainer(cfg,source,search_only=True,bounded_checkpoints=True,keep_epoch_checkpoints=False)
@@ -196,13 +230,13 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
                 record.update(status="completed",recovery_validation_accuracy=branch["validation"]["accuracy"],
                               test_accuracy=test["runs"][0]["test"]["accuracy"])
                 state["completed_models"].append(identifier);persist(output,state)
-                print(f"[night] complete{len(state['completed_models'])}/4: {identifier}, "
+                print(f"[night] complete{len(state['completed_models'])}/{target}: {identifier}, "
                       f"P={review['physical_parameters']:,},test={record['test_accuracy']:.2%}",flush=True)
-        state["status"]=("target_completed" if len(state["completed_models"])==4 else
+        state["status"]=("target_completed" if len(state["completed_models"])==target else
                          "time_budget_reached" if deferred else "exhausted_candidates")
         state["training_epochs_attributed"]=60*state["searches_completed"]+90*len(state["completed_models"])
         persist(output,state)
-        print(f"[night] {state['status']}: {len(state['completed_models'])}/4fullmodels, "
+        print(f"[night] {state['status']}: {len(state['completed_models'])}/{target} full models, "
               f"{state['searches_completed']}/{manifest['max_searches']}searches; results={output/'night_comparison.csv'}",flush=True)
         return state
     except BaseException as exc:
@@ -223,6 +257,13 @@ def main(argv=None):
     parser.add_argument("--inspect",action="store_true")
     args=parser.parse_args(argv);m=load_manifest(args.config)
     shared=args.shared_root.resolve();output=(args.output or shared/m["output"]).resolve()
+    if args.dry_run and m["protocol"] == GRID_PROTOCOL:
+        for row in m["candidates"]:
+            configured(m, row, shared / m["reference_output"])
+        plan = {"target_full_models": 12, "maximum_training_epochs": 1800,
+                "parameter_window": None, "candidates": m["candidates"]}
+        print(json.dumps(plan, indent=2))
+        return plan
     if args.dry_run:
         plan={"target_full_models":4,"max_searches":m["max_searches"],"parameter_window":m["parameter_window"],
             "minimum_training_epochs_if_first_four_qualify":600,
@@ -231,7 +272,7 @@ def main(argv=None):
             "stop_after_four_recovery_and_tests":True,"candidates":m["candidates"]}
         print(json.dumps(plan,indent=2));return plan
     import torch
-    queue.require(torch.cuda.is_available(),"CUDA required; no local CPU/MPS training")
+    queue.require(args.inspect or torch.cuda.is_available(),"CUDA required; no local CPU/MPS training")
     torch.set_num_threads(8);os.chdir(shared)
     study={**m,"reference_output":m["reference_output"]}
     candidates=[shared/m["reference_output"],shared/"outputs/baseline/one_shot_dense_reference_seed42",
