@@ -127,6 +127,26 @@ def ablation_expectations(config, selected, selection, identity):
     )
 
 
+
+def artifact_branch_plan(config, provenance):
+    """Honor the audited recovery-only seed override, without changing split seed."""
+    from net_complexity.training.one_shot_pruning_config import ABLATION_PROTOCOL, resolved_branch_plan
+    plan=resolved_branch_plan(config)
+    require(isinstance(provenance,dict),"Missing deployment provenance")
+    if "recovery_training_seed" not in provenance and "effective_branch_plan" not in provenance:
+        return plan
+    seed=provenance.get("recovery_training_seed")
+    require(str(config.one_shot.protocol)==ABLATION_PROTOCOL and list(config.one_shot.branches)==["inherited"]
+            and type(seed) is int and seed>=0
+            and isinstance(provenance.get("reused_search_from"),str) and bool(provenance["reused_search_from"].strip()),
+            "Invalid recovery-only training seed override provenance")
+    expected=deepcopy(plan)
+    expected[0]["training_seed"]=seed
+    require(provenance.get("effective_branch_plan")==expected,
+            "Recovery seed override differs from the recorded effective branch plan")
+    return expected
+
+
 def prepare_branches(run_dir):
     """Validate finalized branches and their common frozen search selection."""
     from net_complexity.training.one_shot_pruning_config import (
@@ -140,7 +160,6 @@ def prepare_branches(run_dir):
     protocol = str(config.one_shot.protocol)
     branch_plan = resolved_branch_plan(config)
     branches = tuple(branch["id"] for branch in branch_plan)
-    branch_specs = {branch["id"]: branch for branch in branch_plan}
     search_epochs = int(config.one_shot.search_epochs)
     final_epochs = int(config.one_shot.final_epochs)
     total_epochs = search_epochs + final_epochs
@@ -178,10 +197,13 @@ def prepare_branches(run_dir):
         if protocol == ABLATION_PROTOCOL else ({}, {}))
     prepared = []
     for branch in branches:
-        branch_spec = branch_specs[branch]
         state_path, checkpoint_path = run_dir / branch / "branch_state.json", run_dir / branch / "deployment.pt"
         state = read_json(state_path)
         checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+        require(checkpoint.get("provenance")==state.get("provenance"), f"{branch}: deployment provenance differs")
+        effective_plan=artifact_branch_plan(config,checkpoint.get("provenance"))
+        require(tuple(item["id"] for item in effective_plan)==branches,"Effective recovery branch set differs")
+        branch_spec=next(item for item in effective_plan if item["id"]==branch)
         for artifact in (state, checkpoint):
             require(artifact.get("protocol") == protocol and artifact.get("artifact_type") == "physical_ungated"
                     and artifact.get("branch") == branch,
