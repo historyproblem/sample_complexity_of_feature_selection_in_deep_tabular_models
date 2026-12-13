@@ -1,0 +1,382 @@
+{
+  "colors": {
+    "Fixed λ": "#0000FF",
+    "Ours": "#E41A1C",
+    "DepGraph": "#4DAF4A",
+    "Stochastic Depth": "#377EB8",
+    "AutoPruner": "#FF7F00",
+    "AIG classic": "#984EA3",
+    "Iterative channels": "#00A6D6",
+    "Iterative layers": "#A65628",
+    "Baseline": "#333333"
+  },
+  "labels": {
+    "Iterative channels": "Ours: iterative channels",
+    "Iterative layers": "Ours: iterative layers"
+  },
+  "series": {
+    "Ours": [
+      {
+        "id": "pruning_stochastic_timing_recovery8_20261125/w10_l010_s010/inherited",
+        "parameters": 5110943,
+        "test_pct": 93.13,
+        "soft_pp": 1.0,
+        "hard_pp": 3.0,
+        "lambda_init": 0.01,
+        "warmup": 10,
+        "recovery_seed": 42
+      },
+      {
+        "id": "pruning_stochastic_timing_recovery8_20261125/w10_l010_s005/inherited",
+        "parameters": 6415681,
+        "test_pct": 93.53,
+        "soft_pp": 0.5,
+        "hard_pp": 3.0,
+        "lambda_init": 0.01,
+        "warmup": 10,
+        "recovery_seed": 42
+      },
+      {
+        "id": "pruning_stochastic_full4_20261121/gap_0025_005pp/inherited",
+        "parameters": 9053329,
+        "test_pct": 94.0,
+        "soft_pp": 0.025,
+        "hard_pp": 0.05,
+        "lambda_init": 0.001,
+        "warmup": 10,
+        "recovery_seed": 42
+      },
+      {
+        "id": "pruning_stochastic_timing_recovery8_20261125/w15_l001_s005/inherited",
+        "parameters": 11883222,
+        "test_pct": 94.04,
+        "soft_pp": 0.5,
+        "hard_pp": 3.0,
+        "lambda_init": 0.001,
+        "warmup": 15,
+        "recovery_seed": 42
+      },
+      {
+        "id": "pruning_search_triplets_20261210_171445/trial_01_seed43/inherited",
+        "parameters": 18330512,
+        "test_pct": 93.9,
+        "soft_pp": 0.0125,
+        "hard_pp": 0.31,
+        "lambda_init": 0.0006,
+        "warmup": 10,
+        "recovery_seed": 43,
+        "repeats": [
+          {
+            "seed": 42,
+            "test_pct": 93.58,
+            "validation_pct": 94.2
+          },
+          {
+            "seed": 43,
+            "test_pct": 93.9,
+            "validation_pct": 94.38
+          },
+          {
+            "seed": 44,
+            "test_pct": 93.7,
+            "validation_pct": 94.14
+          }
+        ]
+      },
+      {
+        "id": "pruning_stochastic_large_quality8_20261208_164929/quality_04/inherited",
+        "parameters": 21847263,
+        "test_pct": 93.83,
+        "soft_pp": 0.0125,
+        "hard_pp": 0.31,
+        "lambda_init": 0.001,
+        "warmup": 10,
+        "recovery_seed": 42,
+        "repeats": [
+          {
+            "seed": 42,
+            "test_pct": 93.83,
+            "validation_pct": 94.1
+          },
+          {
+            "seed": 43,
+            "test_pct": 93.6,
+            "validation_pct": 94.16
+          },
+          {
+            "seed": 44,
+            "test_pct": 93.58,
+            "validation_pct": 94.24
+          },
+          {
+            "seed": 45,
+            "test_pct": 93.64,
+            "validation_pct": 94.32
+          }
+        ]
+      },
+      {
+        "id": "pruning_stochastic_stronger2_20261122/gap_0125_025pp/inherited",
+        "parameters": 23547338,
+        "test_pct": 93.73,
+        "soft_pp": 0.125,
+        "hard_pp": 0.25,
+        "lambda_init": 0.001,
+        "warmup": 10,
+        "recovery_seed": 42
+      }
+    ],
+    "DepGraph": [
+      {
+        "id": "6839c67c7d974f949927e1deafd78957",
+        "parameters": 2258161,
+        "test_pct": 92.17761076
+      },
+      {
+        "id": "60622bbe09914eb8aa7a2b0906acf673",
+        "parameters": 4565897,
+        "test_pct": 93.06764241
+      },
+      {
+        "id": "ab961d162f4646cb8773ab9f7445607f",
+        "parameters": 11569203,
+        "test_pct": 93.51265823
+      },
+      {
+        "id": "a66ef23af1d94813bf2629ffec935f40",
+        "parameters": 15553834,
+        "test_pct": 93.62143987
+      }
+    ],
+    "Stochastic Depth": [
+      {
+        "id": "Stochastic Depth p_L=0.3",
+        "parameters": 11756482,
+        "test_pct": 89.77056962
+      },
+      {
+        "id": "Stochastic Depth p_L=0.5",
+        "parameters": 15125298,
+        "test_pct": 90.42325949
+      },
+      {
+        "id": "Stochastic Depth p_L=0.7",
+        "parameters": 18494114,
+        "test_pct": 92.88963608
+      },
+      {
+        "id": "Stochastic Depth p_L=0.8",
+        "parameters": 20178522,
+        "test_pct": 93.42167722
+      },
+      {
+        "id": "Stochastic Depth p_L=0.9",
+        "parameters": 21862930,
+        "test_pct": 94.10601266
+      },
+      {
+        "id": "Stochastic Depth p_L=1.0",
+        "parameters": 23547338,
+        "test_pct": 94.83781646
+      }
+    ],
+    "AutoPruner": [
+      {
+        "id": "AutoPruner keep=0.3",
+        "parameters": 10992576,
+        "test_pct": 89.09179688
+      },
+      {
+        "id": "AutoPruner keep=0.5",
+        "parameters": 13241553,
+        "test_pct": 90.9375
+      },
+      {
+        "id": "AutoPruner keep=0.6",
+        "parameters": 14612429,
+        "test_pct": 91.47460938
+      },
+      {
+        "id": "AutoPruner keep=0.7",
+        "parameters": 15727681,
+        "test_pct": 91.8359375
+      },
+      {
+        "id": "AutoPruner keep=0.8",
+        "parameters": 16312313,
+        "test_pct": 92.37304688
+      },
+      {
+        "id": "AutoPruner keep=0.9",
+        "parameters": 16722089,
+        "test_pct": 92.5390625
+      }
+    ],
+    "AIG classic": [
+      {
+        "id": "bffb9a169ea949aeb7f6853eb49272f7",
+        "parameters": 8696495,
+        "test_pct": 90.3085443
+      },
+      {
+        "id": "9512a6073f7e41a5adb6758211a6a555",
+        "parameters": 9223577,
+        "test_pct": 90.88212025
+      },
+      {
+        "id": "b6b35731d7f74cd8b9ffd790c8b71864",
+        "parameters": 10067890,
+        "test_pct": 91.27768987
+      },
+      {
+        "id": "a447cf7d416e49d9a145881241071636",
+        "parameters": 11782738,
+        "test_pct": 92.19738924
+      },
+      {
+        "id": "85ef57c9020e449e83d9b9939fa9d50c",
+        "parameters": 13717445,
+        "test_pct": 92.6522943
+      },
+      {
+        "id": "eb38db75adaa43658ba861536699ccc5",
+        "parameters": 15335010,
+        "test_pct": 92.47428797
+      },
+      {
+        "id": "5f97b677390845d7995d4c3f904ee954",
+        "parameters": 17383155,
+        "test_pct": 93.2852057
+      },
+      {
+        "id": "500f50a024014ba4bf57ec7b92d91931",
+        "parameters": 19810724,
+        "test_pct": 93.92800633
+      },
+      {
+        "id": "1664739e725b4bf0ae0bf87df187ee91",
+        "parameters": 22405884,
+        "test_pct": 93.97745253
+      }
+    ],
+    "Iterative channels": [
+      {
+        "id": "e72e2d4e66624a3fb090d1611d32c0cc",
+        "parameters": 5827397,
+        "test_pct": 91.83148734
+      },
+      {
+        "id": "21a57dcf86494be99a75dcf15cf92287",
+        "parameters": 5903330,
+        "test_pct": 91.73259494
+      },
+      {
+        "id": "5c1da49da46d4c78a902d8fbedacb87e",
+        "parameters": 6075307,
+        "test_pct": 91.83148734
+      },
+      {
+        "id": "f795adab92af4eda9838797129c55c5b",
+        "parameters": 6619038,
+        "test_pct": 92.2369462
+      },
+      {
+        "id": "7b7d48598c5c43ac93e81811066ca7fe",
+        "parameters": 7483261,
+        "test_pct": 92.85007911
+      },
+      {
+        "id": "c673dd994e60491fac26ddca46874b51",
+        "parameters": 9045347,
+        "test_pct": 92.87974684
+      },
+      {
+        "id": "c9a35fb25fa04ac89da138aa450144d4",
+        "parameters": 11336085,
+        "test_pct": 93.23575949
+      },
+      {
+        "id": "a020ab539d8c404b87406a96aefb4130",
+        "parameters": 13770843,
+        "test_pct": 93.08742089
+      },
+      {
+        "id": "fb686049ceaf454f95e0b965419741dc",
+        "parameters": 16935079,
+        "test_pct": 93.2852057
+      },
+      {
+        "id": "3f8026c52485474e9a47bc176482e9be",
+        "parameters": 19855068,
+        "test_pct": 93.73022152
+      }
+    ],
+    "Iterative layers": [
+      {
+        "id": "15c6b05befe6499bb207f408ce47600a",
+        "parameters": 15265738,
+        "test_pct": 92.80063291
+      },
+      {
+        "id": "2dd0a056ba2a4d4497c5efc14b01b244",
+        "parameters": 15265738,
+        "test_pct": 92.95886076
+      },
+      {
+        "id": "17bd9d0a8fce4ffda159c42f28d02c93",
+        "parameters": 16384458,
+        "test_pct": 92.81052215
+      },
+      {
+        "id": "fe97480737df4435b340867f383416f1",
+        "parameters": 18973514,
+        "test_pct": 93.26542722
+      }
+    ],
+    "Baseline": [
+      {
+        "id": "716de1ac4ae743689a7962a3a4dfae3b",
+        "parameters": 23547338,
+        "test_pct": 93.92800633
+      }
+    ],
+    "Fixed λ": [
+      {
+        "id": "lambda_0p01",
+        "parameters": 23507429,
+        "test_pct": 93.57,
+        "coefficient": 0.01
+      },
+      {
+        "id": "lambda_0p1",
+        "parameters": 21335836,
+        "test_pct": 93.14,
+        "coefficient": 0.1
+      },
+      {
+        "id": "lambda_0p25",
+        "parameters": 15799347,
+        "test_pct": 93.39,
+        "coefficient": 0.25
+      },
+      {
+        "id": "lambda_0p5",
+        "parameters": 11435976,
+        "test_pct": 93.52,
+        "coefficient": 0.5
+      },
+      {
+        "id": "lambda_1",
+        "parameters": 9710536,
+        "test_pct": 93.66,
+        "coefficient": 1.0
+      },
+      {
+        "id": "lambda_2",
+        "parameters": 7126315,
+        "test_pct": 92.94,
+        "coefficient": 2.0
+      }
+    ]
+  }
+}

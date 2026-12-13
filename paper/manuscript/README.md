@@ -27,3 +27,13 @@ Build from the repository root with a TeX Live installation providing
 The directory includes all bibliography, TeX, and figure inputs. Intermediate
 LaTeX files are ignored. Without `latexmk`, run `pdflatex main.tex`,
 `bibtex main`, and `pdflatex main.tex` twice from this directory.
+
+## ResNet-50 one-shot results
+
+To regenerate the two ResNet-50 comparisons and the adaptive rows and recovery
+repeats of Table 2, run `.venv/bin/python paper/scripts/build_resnet_comparison.py`
+from the repository root before building the manuscript. This script uses the
+curated measurements in `paper/scripts/resnet_results.json`. The two series
+share the same seven individual adaptive runs. The recovery panel reports every
+available seed for A5 and A6. The fixed-coefficient plot includes all six runs
+with lambda at least 0.01. The main figure omits the iterative block series.

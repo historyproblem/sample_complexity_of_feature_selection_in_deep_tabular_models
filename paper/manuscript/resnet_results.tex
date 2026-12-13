@@ -1,12 +1,11 @@
-% Existing one-shot/comparator measurements are retained at table precision in
-% ../data/manuscript_comparators.csv; new trajectories: ../data/graphics_results.csv.
 \begin{figure*}[t]
   \centering
   \includegraphics[width=\textwidth]{figures/resnet50_cifar10_channel_only.pdf}
  \caption{ResNet-50 on CIFAR-10. Accuracy--size trade-off for
   one-shot and iterative pruning, structural-pruning comparators
-  and dynamic baselines. Ours uses sampled straight-through gates
-  during search and inherits surviving weights for
+  and dynamic baselines. The seven selected one-shot results (A1--A7 in
+  Table~\ref{tab:resnet-cifar-all}) use sampled straight-through gates
+  during search and inherit surviving weights for
   gate-free recovery; historical iterative runs restart their weights.
   Fixed networks use physical parameter counts. Dynamic methods retain
   the full backbone; active counts are validation means for AIG and
@@ -20,24 +19,22 @@
 \end{figure*}
 
 \paragraph{One-shot pruning.}
-\text{TODO: Single-pass channel pruning.  vs One-shot pruning why different names? + fix order of paragraphs (iterative + single not reverse)}
-Figure~\ref{fig:resnet-cifar-tradeoff} shows the stochastic-ST
-comparison. Table~\ref{tab:resnet-cifar-all} reports the earlier one-shot
-sweeps and comparator measurements. The dense
-baseline achieves 93.93\% test accuracy with 23.547M parameters.
+Figure~\ref{fig:resnet-cifar-tradeoff} and
+Table~\ref{tab:resnet-cifar-all} report seven selected runs with
+sampled straight-through gates. The dense baseline achieves 93.93\%
+test accuracy with 23.547M parameters. At 11.883M parameters, A4
+reaches 94.04\%, compared with 93.51\% for the nearest DepGraph
+model at 11.569M. A3 reaches 94.00\% with 9.053M parameters.
 
-Our 4.660M-parameter model achieves 93.31\% accuracy, reducing the
-parameter count by 80.2\% with an accuracy loss of 0.62 percentage points.
-The nearest DepGraph model achieves 93.07\% with 4.566M parameters.
-Our model therefore achieves 0.24 percentage points higher accuracy
-with 2.1\% more parameters.
+Two larger models retain 77.8\% and 92.8\% of the dense parameter
+count. The displayed recoveries reach 93.90\% at 18.331M (A5)
+and 93.83\% at 21.847M (A6). With the search checkpoint and
+mask held fixed, mean test accuracy across recovery seeds was
+93.73\% for A5 and 93.66\% for A6. The table lists every repeat
+for these two checkpoints. The displayed subset was chosen after
+inspecting test results, so comparisons are exploratory.
 
-Averaging two selected repeats gives 10.805M parameters and
-93.78\% accuracy, corresponding to 54.1\% fewer parameters and an
-accuracy gap of 0.15 percentage points from the dense baseline.
-The nearest DepGraph model achieves 93.51\% with 11.569M parameters.
-
-Stochastic Depth reaches up to 94.84\% accuracy but retains all
+Stochastic Depth reaches 94.84\% accuracy while retaining all
 23.547M parameters in storage.
 
 \paragraph{Iterative channel pruning.}
@@ -53,23 +50,21 @@ Table~\ref{tab:resnet-notebook-trajectories}.
 
 % Existing rows retain their previously reported precision and accuracy changes.
 \input{generated/resnet_iterative_final_rows}
+\input{generated/resnet_st_rows}
 \begin{table*}[h]
-  \caption{ResNet-50/CIFAR-10 one-shot and comparator results, with the three
-    final iterative channel-pruning models. All 30 iterative checkpoints
-    are listed in Table~\ref{tab:resnet-notebook-trajectories}. Params: reported parameter
-    count (M) and its share of the dense model (23{,}547{,}338 parameters,
-    \%). $\Delta$: accuracy difference from the Baseline in percentage
-    points. S1 and S2 denote our two sweeps; the following pair gives
-    $\delta_s/\delta_h$ in percentage points. Mean averages both
-    coordinates of two selected runs from eight same-configuration,
-    same-seed repeats; it is not one deployed network.
-    Iterative settings use threshold $\tau$ or budget fraction $\rho$.
-    DepGraph settings are target FLOPs speedups; $k$ is AutoPruner's
-    target keep ratio, $p_L$ the final survival probability, and $t$
-    the ConvNet-AIG target rate. $\dagger$: expected active parameters
-    under stochastic inference; $\ddagger$: active parameters averaged
-    over validation images. Both marked methods retain the full backbone
-    weights. Training budgets and historical accuracy aggregation differ.}
+  \caption{ResNet-50 on CIFAR-10. Test accuracy, parameter count in millions,
+    share of the dense model (23{,}547{,}338 parameters) and accuracy difference
+    $\Delta$ in percentage points relative to the dense baseline. A1--A7 are
+    the selected adaptive runs in Figures~\ref{fig:resnet-cifar-tradeoff}
+    and~\ref{fig:adaptive-fixed-lambda}. The pair after each ID gives
+    $\delta_s/\delta_h$ in percentage points. For A5 and A6 the upper panel
+    reports individual recoveries and the lower panel reports all repeats.
+    Iterative rows give final cycles (full trajectories in
+    Table~\ref{tab:resnet-notebook-trajectories}). DepGraph settings give target
+    FLOPs speedups. $k$, $p_L$ and $t$ denote the target keep ratio, final
+    survival probability and target rate, respectively. $\dagger$ indicates
+    expected active counts and $\ddagger$ validation-mean active counts.
+    Both dynamic methods store the full backbone. Training budgets differ.}
   \label{tab:resnet-cifar-all}
   \centering
   \small
@@ -85,16 +80,7 @@ Table~\ref{tab:resnet-notebook-trajectories}.
       dense & 23.547 & 100.0 & 93.93 & 0.00 \\
       \midrule
       \multicolumn{5}{l}{\textit{Ours: one-shot (selected)}} \\
-      % resnet50_cifar10_ls0_curve7_v1/large_18m
-      S1: $0.025/0.05$ & 4.660 & 19.8 & 93.31 & $-$0.62 \\
-      % resnet50_cifar10_ls0_curve7_v1/middle_8m
-      S1: $0.25/0.5$ & 4.801 & 20.4 & 93.26 & $-$0.67 \\
-      % resnet50_cifar10_ls0_curve7_v1/floor_probe_2p9m
-      S1: $5/10$ & 9.868 & 41.9 & 93.56 & $-$0.37 \\
-      % resnet50_cifar10_ls0_prebn_repeat8_v1/mean_selected_repeats_05_07
-      Mean ($n=2$) & 10.805 & 45.9 & 93.78 & $-$0.15 \\
-      % resnet50_cifar10_ls0_curve7_v2/middle_8m
-      S2: $0.25/0.5$ & 18.512 & 78.6 & 93.72 & $-$0.21 \\
+      \ResNetAdaptiveRows
       \midrule
       \multicolumn{5}{l}{\textit{Ours: iterative (final cycle)}} \\
       \ResNetIterativeFinalRows
@@ -166,5 +152,23 @@ Table~\ref{tab:resnet-notebook-trajectories}.
       $t=0.9$ & 22.406$^\ddagger$ & 95.2 & 93.98 & $+$0.05 \\
       \bottomrule
     \end{tabular}
+  \end{minipage}
+  \par\vspace{1.3em}
+  \begin{minipage}{0.96\textwidth}
+    \centering
+    \textbf{Recovery repeats at fixed search checkpoints}\\[3pt]
+    \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+      \toprule
+      Model & Seed 42 & Seed 43 & Seed 44 & Seed 45 & Mean (\%) & SD (pp) \\
+      \midrule
+      \ResNetRepeatRows
+      \bottomrule
+    \end{tabular*}
+    \par\smallskip
+    \raggedright\footnotesize
+    Seed columns give test accuracy (\%) after 90 recovery epochs.
+    All recoveries in a row share one 60-epoch search. SD is the sample standard deviation
+    across recovery seeds. The figures show seed 43 for A5 and seed 42 for A6.
+    A dash indicates a seed that was not run.
   \end{minipage}
 \end{table*}

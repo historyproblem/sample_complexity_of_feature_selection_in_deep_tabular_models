@@ -61,11 +61,11 @@ Warmup is included in $T_s$.
 The selection policy $s$ is either history-feasible or final-score.
 For history selection, $\operatorname{MakeMask}_{\geq1}$ keeps scores
 above the configured evaluation threshold and enforces the retention
-floor, retaining highest-score channels if necessary. The principal
-floor keeps at least one channel per group. Each fixed mask is evaluated
+floor, retaining highest-score channels if necessary. For one-shot ResNet-50, each group
+retains at least 8\% of its original channels. Each fixed mask is evaluated
 with frozen weights and BN; selection performs no training or BN
 recalibration. $\operatorname{Params}(m)$ counts the physical gate-free
-architecture. Historical selection windows and floors are specified in
+architecture. The selection window is given in
 Appendix~\ref{app:implementation-resnet50}.
 
 For final-score selection, $\operatorname{Candidates}_{\geq1}$ considers

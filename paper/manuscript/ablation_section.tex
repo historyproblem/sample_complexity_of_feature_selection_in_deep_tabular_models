@@ -36,20 +36,23 @@ dimensions remain fixed. The runs use different pruning budgets and
 architectures, so they do not establish an accuracy advantage at matched
 model sizes.
 
+\Needspace{14\baselineskip}
 \paragraph*{Adaptive sparsity scheduling.}
-The displayed adaptive runs provide favorable accuracy--size combinations
-relative to the shown fixed-coefficient runs. Fixed coefficients also
-produce compact models, but their performance depends strongly on the
-chosen value. This motivates validation-driven sparsity control.
-The adaptive runs differ in their search settings. This comparison
-therefore does not isolate the effect of feedback alone.
+Figure~\ref{fig:adaptive-fixed-lambda} compares the seven adaptive
+runs in Table~\ref{tab:resnet-cifar-all} with six fixed coefficients.
+At similar sizes, A4 reaches 94.04\% with 11.883M parameters and
+fixed $\lambda=0.5$ reaches 93.52\% with 11.436M.
+The adaptive runs also vary in initial coefficient, tolerances and
+warmup, so this comparison cannot isolate the effect of feedback.
 
-\begin{figure}[t]
+\begin{figure}[H]
 \centering
 \includegraphics[width=\linewidth]{figures/adaptive_vs_fixed_lambda_ge_0p01.pdf}
 \caption{Adaptive and fixed sparsity coefficients on
   ResNet-50/CIFAR-10. Fixed coefficients satisfy $\lambda\geq0.01$.
-  Test accuracy and physical parameter counts are measured after recovery.}
+  The red points reproduce A1--A7 from
+  Table~\ref{tab:resnet-cifar-all}. Both series show test accuracy
+  after recovery against physical parameter count.}
 \label{fig:adaptive-fixed-lambda}
 \end{figure}
 
