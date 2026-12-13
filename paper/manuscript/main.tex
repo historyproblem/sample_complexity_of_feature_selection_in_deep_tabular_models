@@ -536,7 +536,7 @@ Appendices~\ref{app:implementation-mobilenetv2} and
 \paragraph*{Search and selection.}
 Search learns channel-opening scores while the validation-gap controller
 adjusts sparsity pressure. The one-shot ResNet procedure selects a
-validation-feasible search checkpoint; iterative pruning and one-pass
+checkpoint by validation with a fallback if none is feasible. Iterative pruning and one-pass
 MobileNetV2 use the last search checkpoint and select channels by
 threshold and parameter budget. These are selection policies of the
 same method, rather than architecture-specific loss functions.
@@ -681,7 +681,7 @@ physical parameter counts; AIG and SD use active counts.}
 \input{generated/mobilenet_pruning_table}
 
 \paragraph{Iterative channel pruning.}
-\text{TODO: rm numbers and details, keep only useful}
+TODO: rm numbers and details, keep only useful
 Figure~\ref{fig:mbv2-tin-tradeoff} and
 Table~\ref{tab:mbv2-tin-all} show the accuracy--size trade-off
 of all methods. The dense Baseline reaches 71.6\% accuracy
@@ -727,6 +727,7 @@ for either procedure.
 \input{resnet_results}
 %%% <<< END [RN50-C10] <<<
 
+\newcommand{\trajectoryFigLabel}{fig:additional-pruning-trajectories}
 \input{notebook_results}
 
 \section{TODO}
@@ -751,14 +752,14 @@ for either procedure.
 %     The adaptive series combines different search settings;
 %     the comparison is exploratory.}
 %   \Description{Test accuracy versus physical parameter count
-%     for eight adaptive-scheduling runs and five fixed-coefficient runs.}
+%     for seven adaptive-scheduling runs and five fixed-coefficient runs.}
 %   \label{fig:adaptive-fixed-lambda}
 % \end{figure*}
 
 
 
 % \section{Ablation Studies}
-\text{TODO: planned ablations: Weight inheritance,Internal and output channel gates, different fixed lambda vs ours, on/off stochastic}
+TODO: planned ablations: Weight inheritance, Internal and output channel gates, different fixed lambda vs ours, on/off stochastic
 % \input{resnet_ablation}
 % \input{beta_ablation}
 
@@ -1023,8 +1024,8 @@ $\lambda_{\min}\leq\lambda_0<\lambda_{\mathrm{target}}
 Let $\mathcal T=\{\lfloor T_s/2\rfloor+1,\ldots,T_s\}$
 be the candidate search epochs. At each $t\in\mathcal T$, the
 operator $\operatorname{MakeMask}_{\geq1}(\phi_t)$ retains channels
-with $r_{l,c,t}>0.5$, or the maximum-probability channel if a
-group would otherwise be empty. We compute fixed-mask validation
+with $r_{l,c,t}>0.5$ and restores the highest remaining scores
+as needed to retain at least $\lceil 0.08 C_l\rceil$ channels in group $l$. We compute fixed-mask validation
 accuracy $A_t^{\mathrm{mask}}$ without updating weights or
 BatchNorm statistics, and determine the physical parameter count
 $P_t=\operatorname{Params}(\mathbf m_t)$ without constructing
@@ -1123,13 +1124,14 @@ block experiments are therefore retained as supplementary results, rather
 than used to characterize the full compression range of channel pruning.
 This design motivation is not a matched-budget proof of superiority.
 
-Figure~\ref{fig:additional-pruning-trajectories}
+Figure~\ref{fig:appendix-pruning-trajectories}
 retains the historical block-pruning trajectory alongside the supplementary
 channel trajectories. Four block-pruning models span 15.266--18.974M
 parameters and 92.80--93.27\% reported accuracy. The final and preceding
 recovery models have the same size but different checkpoints; they are
 not independent repetitions. Numerical results are retained in
 Table~\ref{tab:resnet-notebook-trajectories}.
+\renewcommand{\trajectoryFigLabel}{fig:appendix-pruning-trajectories}
 \input{notebook_results}
 
 \subsection{Detailed Iterative Channel Dynamics}
@@ -1246,5 +1248,3 @@ config defaults that require verification against the reported runs.
 
 \end{document}
 %% End of file
-
-
