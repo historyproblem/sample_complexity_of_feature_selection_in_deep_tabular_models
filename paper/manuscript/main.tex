@@ -352,7 +352,7 @@ The sampling procedure is detailed in
 Appendix~\ref{app:gumbel-estimator}.
 
 
-\begin{figure*}[t]
+\begin{figure*}[!t]
   \centering
   \includegraphics[width=0.90\textwidth]{figures/Scheme_gumbelste.png}
 \caption{Stochastic channel-wise gating during mask search.
@@ -659,11 +659,19 @@ $\mathrm{FLOPs}=2\,\mathrm{MACs}$.
 Bias additions, BatchNorm, activation functions, pooling, residual
 additions and channel-indexing operations are excluded.
 
+\raggedbottom
 \section{Results and Analysis}
 \subsection{MobileNetV2 on TinyImageNet-200}
 
 %%% >>> BEGIN [MBV2-TIN] MobileNetV2 + TinyImageNet-200 >>>
-\begin{figure*}[t]
+\paragraph{Iterative channel pruning.}
+TODO: rm numbers and details, keep only useful
+Figure~\ref{fig:mbv2-tin-tradeoff} and
+Table~\ref{tab:mbv2-tin-all} show the accuracy--size trade-off
+of all methods. The dense Baseline reaches 71.6\% accuracy
+with 2.48M parameters.
+
+\begin{figure*}[!t]
 \centering
 \includegraphics[width=\textwidth]{figures/mobilenetv2_tinyimagenet200_tradeoff.pdf}
 \caption{MobileNetV2 on TinyImageNet-200. Accuracy--size trade-off
@@ -679,13 +687,6 @@ physical parameter counts; AIG and SD use active counts.}
 \end{figure*}
 
 \input{generated/mobilenet_pruning_table}
-
-\paragraph{Iterative channel pruning.}
-TODO: rm numbers and details, keep only useful
-Figure~\ref{fig:mbv2-tin-tradeoff} and
-Table~\ref{tab:mbv2-tin-all} show the accuracy--size trade-off
-of all methods. The dense Baseline reaches 71.6\% accuracy
-with 2.48M parameters.
 
 \emph{Mild compression.} The first two cycles of our method
 remove 9.9\% and 18.7\% of the parameters, with accuracy
@@ -730,8 +731,8 @@ for either procedure.
 \newcommand{\trajectoryFigLabel}{fig:additional-pruning-trajectories}
 \input{notebook_results}
 
-\section{TODO}
-\text{TODO: add part 3.1: analysis of method (Kirill)}
+\clearpage
+\section{Analysis of the Pruning Method}
 
 \input{channel_pruning_analysis}
 
@@ -742,7 +743,7 @@ for either procedure.
 % Figure~\ref{fig:adaptive-fixed-lambda} compares the accuracy--size
 % trade-offs obtained with adaptive and fixed sparsity coefficients.
 
-% \begin{figure*}[t]
+% \begin{figure*}[!t]
 %   \centering
 %   \includegraphics[width=\textwidth]{figures/fixed_lambda_comparison_20261205.png}
 %   \caption{ResNet-50 on CIFAR-10: adaptive versus fixed sparsity
@@ -764,9 +765,82 @@ TODO: planned ablations: Weight inheritance, Internal and output channel gates, 
 % \input{beta_ablation}
 
 
-\section{Comparsion of different parameters (TODO: rename)}
-text{TODO: Effect of entropy regularization, different params of scheduling}
+\section{Hyperparameter Sensitivity}
+\subsection{Entropy Regularization}
+With all other settings held fixed, changing $\beta$ is accompanied by
+a redistribution of opening scores
+(Figure~\ref{fig:beta-channel-ablation}) and retained channels.
+In the examined runs, positive $\beta$ values yield a smaller fraction
+of retained output channels than $\beta=0$.
 
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{figures/beta_opening_scores.pdf}
+\caption{Opening-score distributions for one-cycle MobileNetV2
+  pruning on TinyImageNet-200 with different entropy coefficients.}
+\label{fig:beta-channel-ablation}
+\end{figure}
+
+Figure~\ref{fig:beta-group-profiles} complements the score distributions
+with the actual channel allocations for all four tested coefficients,
+$\beta\in\{0,0.5,1,2\}$. All settings use one cycle with the same
+threshold 0.99 and parameter-removal cap 0.30. Retained counts include
+the budget and minimum-width constraints, so they cannot be recovered
+by thresholding opening scores at 0.5 alone. Gray segments show removed
+channels; Figure~\ref{fig:beta-retained} reports retained fractions relative
+to each group's original width.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{figures/beta_group_widths.pdf}
+\caption{Channel widths after one cycle of MobileNetV2 pruning.
+For each block (F), colored bars show retained channels and gray
+segments show removed channels. Each coefficient uses one run.}
+\label{fig:beta-group-profiles}
+\Description{Retained and removed widths for 26 groups and four entropy coefficients.}
+\end{figure}
+
+The pooled hidden-channel retention changes from 67.6\% at $\beta=0$
+to 62.7\% at $\beta=2$. Output-channel retention is more variable:
+65.7\%, 37.5\%, 43.4\% and 51.0\% for the four coefficients,
+respectively. This aggregate difference is not a uniform rule for every
+group. F16 output retains 24.4\% at $\beta=0$ but 86.3\% at $\beta=2$,
+whereas F15 output remains close to its original width across the sweep.
+The intermediate output groups F05, F06, F08 and F09 are strongly
+reduced in the positive-coefficient runs relative to $\beta=0$.
+These local differences explain why a pooled score distribution alone
+does not describe the selected architecture.
+
+Hidden and output refer to gates within blocks. Hidden gates control
+the coupled expansion/depthwise/projection-input width; output gates
+control the projection output before identity addition. Their original
+widths and parameter-removal costs differ. Increasing $\beta$ changes
+the scores presented to the same selection rule and redistributes
+capacity across these groups, without a monotonic output-retention trend.
+The four one-run settings provide a descriptive sensitivity analysis,
+not an exhaustive search over $\beta$ or a measurement of causal channel
+importance.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{figures/beta_group_retention.pdf}
+\caption{Percentage of channels retained in each MobileNetV2 gate
+group for the four entropy coefficients in Figure~\ref{fig:beta-group-profiles}.}
+\label{fig:beta-retained}
+\Description{Retention varies across blocks and entropy coefficients, with contrasting patterns for F15 and F16.}
+\end{figure}
+
+\subsection{Sparsity Scheduling Parameters}
+Table~\ref{tab:resnet-cifar-all} reports the soft and hard accuracy
+tolerances for each adaptive ResNet-50 run. With the hard tolerance
+fixed at 3 percentage points, A2 and A4 both use a soft tolerance
+of 0.5 points, yet retain 27.2\% and 50.5\% of the dense parameters,
+respectively. The tolerance pair alone therefore does not determine
+the final model size. The initial sparsity coefficient and warmup
+also vary across the sweep, so these runs cannot isolate the effect
+of either tolerance.
+
+\clearpage
 \input{ablation_section}
 
 \section{Discussion}
@@ -1131,18 +1205,16 @@ parameters and 92.80--93.27\% reported accuracy. The final and preceding
 recovery models have the same size but different checkpoints; they are
 not independent repetitions. Numerical results are retained in
 Table~\ref{tab:resnet-notebook-trajectories}.
-\renewcommand{\trajectoryFigLabel}{fig:appendix-pruning-trajectories}
-\input{notebook_results}
 
 \subsection{Detailed Iterative Channel Dynamics}
 \label{app:iterative-channel-dynamics}
 
-Table~\ref{tab:iterative-channel-dynamics} records the masks and recovery
-results used in Figure~\ref{fig:iterative-channel-dynamics}. The source is
+Table~\ref{tab:iterative-channel-dynamics} reports retained channel counts
+and recovery results for Figures~\ref{fig:iterative-channel-dynamics}
+and~\ref{fig:cycle-rate}. The source is
 the ten-cycle MobileNetV2 benchmark run with $\beta=0$, also reported
 in Table~\ref{tab:mbv2-tin-all}. Group-level masks and retained widths
 are exported separately for reproducibility.
-\input{generated/iterative_channel_dynamics_table}
 
 \subsection{Detailed Results}
 
@@ -1150,7 +1222,16 @@ Table~\ref{tab:mbv2-tin-full} retains all MobileNetV2 settings and
 results underlying Figure~\ref{fig:mbv2-tin-tradeoff};
 Table~\ref{tab:mbv2-tin-all} includes all seven additional one-pass settings.
 
-\begin{table}[!t]
+\renewcommand{\trajectoryFigLabel}{fig:appendix-pruning-trajectories}
+\input{notebook_results}
+\input{generated/iterative_channel_dynamics_table}
+% The prose above remains in the normal ACM two-column flow.
+% Each following float contains only related graphics and tables.
+\newenvironment{resultcolumn}{\begin{minipage}[t]{0.485\linewidth}\vspace{0pt}}{\end{minipage}}
+\newenvironment{resultpage}{\begin{table*}[p]\begin{minipage}{\textwidth}\setlength{\intextsep}{6pt}}{\end{minipage}\end{table*}}
+\begin{resultpage}
+\noindent\begin{resultcolumn}
+\begin{table}[H]
 \caption{Complete MobileNetV2 results on TinyImageNet-200. Shares and accuracy changes
 are relative to the dense Baseline (2{,}480{,}072 parameters);
 pp denotes percentage points. $\dagger$: test-mean active parameters
@@ -1161,7 +1242,7 @@ branches at test time.}
 \centering
 \footnotesize
 \setlength{\tabcolsep}{2pt}
-\renewcommand{\arraystretch}{0.88}
+\renewcommand{\arraystretch}{0.79}
 \sisetup{mode=text, reset-text-series=false, retain-explicit-plus=true}
 \begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}l
   S[table-format=1.3] S[table-format=3.1]
@@ -1230,21 +1311,23 @@ $\times2.0$ & 1.212 & 48.9 & 48.7 & -22.9 \\
 \bottomrule
 \end{tabular*}
 \end{table}
-
+\end{resultcolumn}\hfill%
 \input{notebook_results_tables}
 
-\subsection{Detailed Ablation Results}
-\label{app:ablation-results}
+\end{resultpage}
+
+\begin{resultpage}
+\input{notebook_trajectories_table}
 \input{ablation_results_tables}
+\end{resultpage}
 
-\subsection{Method Hyperparameters}
-
-Table~\ref{tab:method-hyperparameters} summarizes the available
-method-specific settings. In this table, $\dagger$ marks the remaining
-config defaults that require verification against the reported runs.
+\begin{resultpage}
 \input{pruning_schedules}
 \input{method_hyperparameters_template}
-\input{method_hyperparameter_descriptions}
+\end{resultpage}
 
+\begin{resultpage}
+\input{method_hyperparameter_descriptions}
+\end{resultpage}
 \end{document}
 %% End of file

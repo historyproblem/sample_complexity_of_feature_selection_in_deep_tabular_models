@@ -1,0 +1,19 @@
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{figures/resnet50_cifar10_channel_only.pdf}
+ \caption{ResNet-50 on CIFAR-10. Accuracy--size trade-off for
+  one-shot and iterative pruning, structural-pruning comparators
+  and dynamic baselines. The seven selected one-shot results (A1--A7 in
+  Table~\ref{tab:resnet-cifar-all}) use sampled straight-through gates
+  during search and inherit surviving weights for
+  gate-free recovery; historical iterative runs restart their weights.
+  Fixed networks use physical parameter counts. Dynamic methods retain
+  the full backbone; active counts are validation means for AIG and
+  expectations for Stochastic Depth. Historical training protocols differ.}
+  \label{fig:resnet-cifar-tradeoff}
+
+\Description{Test accuracy versus physical or active parameter count
+  for our one-shot method, our historical iterative channel
+  pruning method, DepGraph, AutoPruner, ConvNet-AIG, Stochastic Depth
+  and the dense baseline.}
+\end{figure}

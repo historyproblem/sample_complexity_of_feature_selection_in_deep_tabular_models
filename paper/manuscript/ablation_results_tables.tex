@@ -1,4 +1,5 @@
-\begin{table}[!htbp]
+\noindent\begin{resultcolumn}
+\begin{table}[H]
 \centering\small
 \setlength{\tabcolsep}{4pt}
 \caption{Complete recovery-initialization results at fixed pruned architectures. The figure displays a selected subset. Accuracy is official CIFAR-10 test accuracy in percent; $\Delta$ is inherited minus random initialization in percentage points.}
@@ -18,8 +19,9 @@ Params (M) & Inherited & Random init. & $\Delta$ \\
 \bottomrule
 \end{tabular}
 \end{table}
-
-\begin{table}[!htbp]
+\end{resultcolumn}\hfill%
+\begin{resultcolumn}
+\begin{table}[H]
 \centering\small
 \setlength{\tabcolsep}{4pt}
 \caption{Fixed coefficients on ResNet-50/CIFAR-10. Figure~\ref{fig:adaptive-fixed-lambda}
@@ -41,7 +43,7 @@ $\lambda$ & Params (M) & GMACs & Test (\%) \\
 \end{tabular}
 \end{table}
 
-\begin{table}[!htbp]
+\begin{table}[H]
 \centering\small
 \setlength{\tabcolsep}{4pt}
 \caption{Historical gate-placement comparison with fixed sparsity coefficient. Architectures and pruning budgets differ. Accuracy is official test accuracy in percent.}
@@ -55,3 +57,4 @@ Output & 20.189 & 93.16 \\
 \bottomrule
 \end{tabular}
 \end{table}
+\end{resultcolumn}

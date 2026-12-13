@@ -150,7 +150,7 @@ def tables(rows):
     def measurements(r):
         params, acc = Decimal(r["parameters"]), Decimal(r["test_accuracy"]) * 100
         return " & ".join([round_to(params / 1000000, 3), round_to(params / dense * 100, 1), round_to(acc, 1), round_to(acc - Decimal("71.6"), 1)])
-    lines = [header, r"\begin{table*}[t]", r"\centering\small\setlength{\tabcolsep}{3pt}",
+    lines = [header, r"\begin{table*}[!t]", r"\centering\small\setlength{\tabcolsep}{3pt}",
              r"\caption{MobileNetV2 pruning results. Physical parameter counts, share of the dense model, test accuracy and accuracy change are reported. The dense baseline has 2.480M parameters and 71.6\% accuracy. Left: successive recovery models from one iterative run. Right: seven independent one-pass settings; $\tau$ is the probability threshold and $\rho$ the configured parameter-removal cap, not the achieved parameter share. Training budgets are not matched.}",
              r"\label{tab:mbv2-tin-all}", r"\begin{minipage}[t]{0.47\textwidth}\centering",
              r"\textbf{Iterative pruning}\par\smallskip",

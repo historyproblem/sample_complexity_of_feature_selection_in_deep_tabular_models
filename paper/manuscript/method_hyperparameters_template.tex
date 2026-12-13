@@ -16,7 +16,7 @@
 % its confirmed values are retained from the manuscript. Do not substitute
 % the older resnet50_gumbel_adaptive_lambda_recovery_v1 recipe.
 % Cycle budgets and initialization also follow the author's confirmation.
-\begin{table*}[t]
+\begin{table}[H]
   \caption{Method-specific hyperparameters and procedural settings.
     M: MobileNetV2; R: ResNet-50. M one-pass uses one cycle of the
     iterative procedure; R one-shot uses checkpoint selection.
@@ -72,4 +72,4 @@
     Parameter-removal cap $\rho$ & 0.10 & See main table & 0.05 (budget); $0.20$ (threshold) & -- \\
     \bottomrule
   \end{tabular}
-\end{table*}
+\end{table}
