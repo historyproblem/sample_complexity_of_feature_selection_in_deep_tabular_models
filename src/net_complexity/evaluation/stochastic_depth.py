@@ -9,6 +9,7 @@ import torch.nn.functional as F
 
 from net_complexity.metrics.stochastic_depth import StochasticDepthFLOPsMetric
 from net_complexity.models.stochastic_depth import (
+    HuangStochasticDepthBottleneck,
     HuangStochasticDepthInvertedResidual,
     get_stochastic_depth_blocks,
 )
@@ -23,6 +24,18 @@ def state_digest(model: torch.nn.Module) -> str:
         digest.update(str((value.dtype, tuple(value.shape))).encode())
         digest.update(value.numpy().tobytes())
     return digest.hexdigest()
+
+
+def residual_parameter_count(block: torch.nn.Module) -> int:
+    """Count only weights that can be skipped. Projection shortcuts always run."""
+    if isinstance(block, HuangStochasticDepthBottleneck):
+        return sum(
+            param.numel() for name, param in block.named_parameters()
+            if not name.startswith("i_downsample.")
+        )
+    if isinstance(block, HuangStochasticDepthInvertedResidual):
+        return sum(p.numel() for p in block.branch.parameters())
+    raise TypeError(type(block))
 
 
 @torch.inference_mode()
@@ -43,11 +56,8 @@ def evaluate_stochastic_depth(
     if mode not in {"expected", "stochastic"}:
         raise ValueError("mode must be 'expected' or 'stochastic'.")
     blocks = get_stochastic_depth_blocks(model)
-    if not blocks or any(
-        not isinstance(block, HuangStochasticDepthInvertedResidual)
-        for block in blocks.values()
-    ):
-        raise ValueError("Expected MobileNetV2 stochastic-depth identity branches.")
+    if not blocks:
+        raise ValueError("Expected stochastic-depth residual branches.")
     device_obj = torch.device(device)
     if device_obj.type == "cuda" and device_obj.index is None:
         device_obj = torch.device("cuda", torch.cuda.current_device())
@@ -58,7 +68,7 @@ def evaluate_stochastic_depth(
     before = state_digest(model)
     full_params = sum(parameter.numel() for parameter in model.parameters())
     branch_params = {
-        name: sum(parameter.numel() for parameter in block.branch.parameters())
+        name: residual_parameter_count(block)
         for name, block in blocks.items()
     }
     always_params = full_params - sum(branch_params.values())

@@ -53,6 +53,7 @@ class HuangStochasticDepthBottleneck(Bottleneck):
             raise ValueError("survival_probability must be in [0, 1].")
 
         self.survival_probability = survival_probability
+        self.eval_mode = "expected"
         self.block_index = None if block_index is None else int(block_index)
         self.total_blocks = None if total_blocks is None else int(total_blocks)
         self.last_residual_branch_active = True
@@ -77,7 +78,7 @@ class HuangStochasticDepthBottleneck(Bottleneck):
         if self.i_downsample is not None:
             identity = self.i_downsample(identity)
 
-        if self.training:
+        if self.training or self.eval_mode == "stochastic":
             survival_mask = self._sample_survival_mask(x)
             self.last_survival_mask = survival_mask.detach()
             self.last_residual_branch_active = bool(survival_mask.item())
