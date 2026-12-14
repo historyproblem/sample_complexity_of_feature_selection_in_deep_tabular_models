@@ -17,7 +17,7 @@ def test_a5_only_changes_hard_tolerance(tmp_path):
     base = night.configured(original, original["candidates"][1], tmp_path)
     assert original["candidates"][1]["id"] == "A_10m"
     assert [r["id"] for r in new["candidates"]] == ["A_12m", "A_16m", "A_21m"]
-    for row, hard in zip(new["candidates"], (0.0032, 0.003, 0.001)):
+    for row, hard in zip(new["candidates"], (0.0032, 0.0018, 0.001)):
         cfg = night.configured(new, row, tmp_path)
         assert night.validate_config(cfg) == 150
         assert cfg.training_arguments.adaptive_lambda.hard_drop == hard
@@ -35,7 +35,7 @@ def test_a5_only_changes_hard_tolerance(tmp_path):
 def test_reject_other_lambda_and_old_threshold(tmp_path):
     m = night.load_manifest(night.A5_CONFIG)
     row = m["candidates"][0]
-    for updates in (dict(lambda_init=.003), dict(hard_drop=.0034),
+    for updates in (dict(lambda_init=.003), dict(hard_drop=.0034), dict(hard_drop=.003),
                     dict(log_step=night.STEP_VALUES[1]), dict(soft_drop=.01)):
         with pytest.raises(ValueError):
             night.configured(m, dict(row, **updates), tmp_path)

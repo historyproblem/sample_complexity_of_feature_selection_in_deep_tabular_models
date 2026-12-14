@@ -25,7 +25,7 @@ The search controller is adaptive throughout the post-warmup phase.
 | A_5m | 1 | 3 | grid12 |
 | A_10m | 0.025 | 0.34 | grid12 |
 | A_12m | 0.025 | 0.32 | new |
-| A_16m | 0.025 | 0.30 | new |
+| A_16m | 0.025 | 0.18 | new |
 | A_21m | 0.025 | 0.10 | new |
 
 Size labels are goals. The controller responds to validation accuracy,

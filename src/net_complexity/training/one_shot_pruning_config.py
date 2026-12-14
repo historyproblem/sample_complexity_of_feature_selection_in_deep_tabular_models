@@ -29,7 +29,7 @@ STEP_VALUES = (0.6907755278982137, 0.9210340371976183)
 STEP_THRESHOLDS = {"5m": (0.01, 0.03), "10m": (0.00025, 0.0034)}
 A5_ABLATION = "lambda_a5_extension_v1"
 # Nominal size labels only. Always keep the actual validation-selected size.
-A5_THRESHOLDS = {"12m": (0.00025, 0.0032), "16m": (0.00025, 0.003), "21m": (0.00025, 0.001)}
+A5_THRESHOLDS = {"12m": (0.00025, 0.0032), "16m": (0.00025, 0.0018), "21m": (0.00025, 0.001)}
 HANDOFF_PROTOCOL = "pruning_v3_optimizer_scheduler_handoff_60_90"
 MAPPED_REPEATS_PROTOCOL = "pruning_v3_mapped_optimizer_fresh_scheduler_repeats2_60_90"
 QUALITY_RECOVERY_PROTOCOL = "pruning_v3_quality_recovery_single_60_90"

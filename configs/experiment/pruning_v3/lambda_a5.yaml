@@ -30,7 +30,7 @@ candidates:
   lambda_init: 0.01
   log_step: 0.6907755278982137
   soft_drop: 0.00025
-  hard_drop: 0.003
+  hard_drop: 0.0018
 - id: A_21m
   gate_init: paper_resnet50
   lambda_init: 0.01
