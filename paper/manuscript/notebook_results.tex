@@ -1,20 +1,11 @@
-% Channel trajectories: ../data/graphics_results.csv, supplied graphics.ipynb.
-% Historical block trajectory is retained from the previous manuscript snapshot.
 \begin{figure}[H]
   \centering
   \includegraphics[width=\linewidth]{figures/additional_pruning_trajectories.pdf}
-  \caption{Pruning trajectories, isolated from the comparator sweeps.
-    (a) Seven one-shot MobileNetV2 settings and the existing
-    iterative trajectory. (b) Three iterative channel-pruning
-    trajectories and one block-pruning trajectory for ResNet-50.
-    Lines connect successive recorded cycles; the final model is
-    placed last. Crosses in (a) are separate one-pass settings; squares mark final
-    channel-pruning models.
-    Counts are reported model parameters, not FLOPs or active-count
-    estimates. No uncertainty bars or matched-budget claim are implied.}
-  \Description{Two panels of reported test accuracy against model
-    parameters. MobileNetV2 compares seven one-iteration settings
-    with ten iterative models. ResNet-50 shows thirty channel-pruning
-    models in three trajectories and four block-pruning models.}
-  \label{\trajectoryFigLabel}
+  \caption{Channel pruning on (a) MobileNetV2 and (b) ResNet-50.
+    Lines connect successive cycles, squares mark final models, and
+    crosses show independent one-pass settings. The horizontal axis
+    gives the physical parameter count.}
+  \Description{MobileNetV2 compares seven one-pass settings with ten
+    recovery models. ResNet-50 shows three ten-cycle trajectories.}
+  \label{fig:additional-pruning-trajectories}
 \end{figure}

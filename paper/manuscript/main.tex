@@ -639,7 +639,7 @@ dense validation reference incurs an additional setup cost outside this
 per-model budget. Matching epoch counts does not imply equal
 computational cost.
 
-TODO: FLOPS
+% TODO: complete verified CIFAR-10 costs for DepGraph, iterative channels and ConvNet-AIG.
 \subsection{Evaluation Metrics}
 For the main experiments, we report test top-1 accuracy at
 validation-selected checkpoints.
@@ -650,14 +650,16 @@ TinyImageNet-200 and validation images on CIFAR-10.
 Stochastic Depth counts are expectations over minibatch masks;
 test inference follows the protocols described above.
 
-Reported FLOP counts describe a single forward pass per image at the
+We report GFLOPs for one forward pass per image at the
 evaluation input resolution. For structurally pruned models, we count
 operations in the physically compact network. We sum multiply--accumulate
 operations (MACs) in convolutional and linear layers and count each
 multiplication and addition separately, giving
 $\mathrm{FLOPs}=2\,\mathrm{MACs}$.
 Bias additions, BatchNorm, activation functions, pooling, residual
-additions and channel-indexing operations are excluded.
+additions and channel-indexing operations are excluded. The historical
+Stochastic Depth profiler also counted bias additions, as noted in
+Table~\ref{tab:resnet-cifar-all}.
 
 \raggedbottom
 \section{Results and Analysis}
@@ -728,7 +730,6 @@ for either procedure.
 \input{resnet_results}
 %%% <<< END [RN50-C10] <<<
 
-\newcommand{\trajectoryFigLabel}{fig:additional-pruning-trajectories}
 \input{notebook_results}
 
 \clearpage
@@ -736,28 +737,7 @@ for either procedure.
 
 \input{channel_pruning_analysis}
 
-\text{TODO: add part 3.2: adaptive lambda effect (Grigorii)}
-\subsection{Effect of Adaptive Sparsity Scheduling}
-% \label{sec:adaptive-lambda-effect}
-
-% Figure~\ref{fig:adaptive-fixed-lambda} compares the accuracy--size
-% trade-offs obtained with adaptive and fixed sparsity coefficients.
-
-% \begin{figure*}[!t]
-%   \centering
-%   \includegraphics[width=\textwidth]{figures/fixed_lambda_comparison_20261205.png}
-%   \caption{ResNet-50 on CIFAR-10: adaptive versus fixed sparsity
-%     coefficients. Test accuracy and physical parameter counts are
-%     measured after recovery. Fixed coefficients are
-%     $\lambda\in\{0.1,0.25,0.5,1,2\}$.
-%     The adaptive series combines different search settings;
-%     the comparison is exploratory.}
-%   \Description{Test accuracy versus physical parameter count
-%     for seven adaptive-scheduling runs and five fixed-coefficient runs.}
-%   \label{fig:adaptive-fixed-lambda}
-% \end{figure*}
-
-
+\input{adaptive_search_dynamics}
 
 % \section{Ablation Studies}
 TODO: planned ablations: Weight inheritance, Internal and output channel gates, different fixed lambda vs ours, on/off stochastic
@@ -1145,66 +1125,34 @@ Thus $\lambda$ values should be interpreted together with
 the specified normalization, and cannot be compared directly
 across different normalization conventions.
 
-\begin{algorithm*}[t]
-\caption{One-shot accuracy-guided channel pruning for ResNet-50.}
-\label{alg:accuracy-guided-pruning}
-\begin{algorithmic}[1]
-\REQUIRE Network $f_\theta$, training and validation data;
- dense reference accuracies $\{A_t^{\mathrm{ref}}\}_{t=1}^{T_s}$;
- budgets $T_s,T_r$; tolerances $\delta_s,\delta_h$.
-\STATE Initialize network and gate parameters; set $\lambda_1\gets\lambda_0$.
-\FOR{$t=1,\ldots,T_s$}
-  \STATE Train gated network for one epoch with $\lambda_t$;
-   measure $A_t$ and save $(\theta_t,\phi_t)$.
-  \STATE Update $\lambda_{t+1}$ using
-   Eq.~\eqref{eq:one-shot-controller} after warmup and window completion.
-\ENDFOR
-\STATE $\mathcal T\gets\{\lfloor T_s/2\rfloor+1,\ldots,T_s\}$.
-\FOR{$t\in\mathcal T$}
-  \STATE $\mathbf m_t\gets\operatorname{MakeMask}_{\geq1}(\phi_t)$.
-  \STATE Evaluate fixed-mask validation accuracy
-   $A_t^{\mathrm{mask}}$ and physical size $P_t$.
-\ENDFOR
-\STATE $\mathcal F\gets\{t\in\mathcal T:
- A_t^{\mathrm{mask}}\geq A_{T_s}^{\mathrm{ref}}-\delta_h\}$.
-\STATE Select $t^*$ minimizing $P_t$ over $\mathcal F$ if feasible;
- otherwise maximize $A_t^{\mathrm{mask}}$ over $\mathcal T$.
-\STATE Physically compact $(\theta_{t^*},\mathbf m_{t^*})$;
- inherit surviving weights and BatchNorm state.
-\STATE Recalibrate BatchNorm and recover for $T_r$ epochs
- with a new optimizer and scheduler.
-\RETURN The recovery checkpoint with the highest validation accuracy.
-\end{algorithmic}
-\end{algorithm*}
-
-
 \input{implementation_mobilenetv2}
 \input{implementation_resnet50}
 \input{shared_loss}
 
+\Needspace{12\baselineskip}
 \section{Additional Experiments}
-\subsection{Historical Block-Pruning Results}
+\subsection{Block Pruning on ResNet-50}
 \label{app:block-pruning}
+In a separate CIFAR-10 experiment, we pruned entire residual branches
+of ResNet-50. At each cycle, we removed eligible branches whose gate
+opening probability fell below $\tau=0.7$ and retained the shortcut
+projections required to align tensor dimensions. A retained block kept
+its full channel widths. This made each pruning decision coarser than
+the channel-level decisions in Section~\ref{sec:channel-pruning-analysis}.
 
-The main results focus on channel pruning. We did not retain block-only
-pruning as the primary configuration because whole-block decisions restrict
-the fraction of the network that the method can remove. Selection is limited
-to the eligible blocks and must preserve valid shortcut connectivity;
-channels inside a retained block cannot be reduced independently. This
-coarse search space leaves parts of the model outside the removable set
-and does not expose the method's ability to allocate widths within blocks.
-Channel pruning provides finer control over those widths. The historical
-block experiments are therefore retained as supplementary results, rather
-than used to characterize the full compression range of channel pruning.
-This design motivation is not a matched-budget proof of superiority.
+Figure~\ref{fig:appendix-pruning-trajectories} follows one run through
+three recovery checkpoints and the final checkpoint. The first two
+cycles accounted for most of the reduction in model size.
+The final checkpoint matched the third in size but had slightly
+lower test accuracy. All four checkpoints belong to a single run.
 
-Figure~\ref{fig:appendix-pruning-trajectories}
-retains the historical block-pruning trajectory alongside the supplementary
-channel trajectories. Four block-pruning models span 15.266--18.974M
-parameters and 92.80--93.27\% reported accuracy. The final and preceding
-recovery models have the same size but different checkpoints; they are
-not independent repetitions. Numerical results are retained in
-Table~\ref{tab:resnet-notebook-trajectories}.
+We reconstructed the cost of each checkpoint from the recorded
+parameter count. With projection shortcuts retained, only one
+combination of counts of removed transition and other residual
+branches per stage matched each size. Branches of the same type
+within a stage have identical costs.
+
+\input{block_pruning_results}
 
 \subsection{Detailed Iterative Channel Dynamics}
 \label{app:iterative-channel-dynamics}
@@ -1222,8 +1170,6 @@ Table~\ref{tab:mbv2-tin-full} retains all MobileNetV2 settings and
 results underlying Figure~\ref{fig:mbv2-tin-tradeoff};
 Table~\ref{tab:mbv2-tin-all} includes all seven additional one-pass settings.
 
-\renewcommand{\trajectoryFigLabel}{fig:appendix-pruning-trajectories}
-\input{notebook_results}
 \input{generated/iterative_channel_dynamics_table}
 % The prose above remains in the normal ACM two-column flow.
 % Each following float contains only related graphics and tables.

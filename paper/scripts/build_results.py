@@ -100,23 +100,8 @@ def figures(rows, reference):
                   columnspacing=1.5, handletextpad=0.4)
         save(fig, filename)
 
-    fig, axes = plt.subplots(1, 2, figsize=(8.3, 3.6))
-    fig.subplots_adjust(bottom=0.28, wspace=0.22)
-    mobile = [r for r in rows if r["model"] == "mobilenetv2"]
-    trajectory(axes[0], [r for r in mobile if r["series"] == "iterative"], "iterative", "Iterative")
-    axes[0].scatter(*coordinates([r for r in mobile if r["series"] == "one_pass"], True),
-                    marker="X", s=28, color=COLORS["one_pass"], label="One pass")
-    axes[0].set_title("(a) MobileNetV2 / TinyImageNet-200")
-    for series, label in [("threshold_0.7", r"Channels: $\tau=0.7$"), ("threshold_0.1", r"Channels: $\tau=0.1$"),
-                          ("budget_0.05", r"Channels: $\rho=0.05$")]:
-        trajectory(axes[1], [r for r in rows if r["series"] == series], series, label)
-    axes[1].plot([18.974, 16.384, 15.266, 15.266], [93.27, 92.81, 92.96, 92.80],
-                 "v--", color="#777777", markersize=4, label="Historical block pruning")
-    axes[1].set_title("(b) ResNet-50 / CIFAR-10")
-    for ax in axes:
-        axis_style(ax)
-        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.22), ncol=2, frameon=False)
-    save(fig, "additional_pruning_trajectories")
+    from build_trajectories import draw_channels
+    draw_channels(rows)
 
     fig, axes = plt.subplots(1, 3, figsize=(8.3, 2.4), sharey=True)
     studies = [
@@ -184,7 +169,7 @@ def tables(rows):
     for label, row in zip([r"$\tau=0.7$", r"$\tau=0.1$", r"$\rho=0.05$"], finals):
         params, acc = Decimal(row["parameters"]), Decimal(row["test_accuracy"]) * 100
         cells = [label, round_to(params / 1000000, 3), round_to(params / Decimal(23547338) * 100, 1),
-                 round_to(acc, 1), round_to(acc - Decimal("93.93"), 2)]
+                 "--", round_to(acc, 1), round_to(acc - Decimal("93.93"), 2)]
         lines.append(" & ".join(cells) + r" \\")
     lines.append("}")
     (generated / "resnet_iterative_final_rows.tex").write_text("\n".join(lines) + "\n", encoding="utf-8")

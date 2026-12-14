@@ -1,0 +1,20 @@
+\input{generated/block_rows}
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{figures/resnet_block_pruning.pdf}
+\par\smallskip
+\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
+\toprule
+Checkpoint & Params (M) & GFLOPs & Test (\%) \\
+\midrule
+\BlockRows
+\bottomrule
+\end{tabular*}
+\caption{Block pruning on ResNet-50/CIFAR-10 at $\tau=0.7$.
+The table reports the four plotted checkpoints. GFLOPs are
+reconstructed per image using the convention in Section~4.4.}
+\Description{The parameter count falls over three cycles and then
+stays constant. Accuracy falls, partially recovers and falls again.}
+\label{fig:appendix-pruning-trajectories}
+\end{figure}

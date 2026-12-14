@@ -1,4 +1,5 @@
 """Reproduce the two adaptive ResNet comparisons and Table 2 panels."""
+import csv
 import json
 from pathlib import Path
 from statistics import mean, stdev
@@ -83,11 +84,16 @@ save(fig, "adaptive_vs_fixed_lambda_ge_0p01")
 def write_panel(name, lines):
     (generated / (name + ".tex")).write_text("\n".join(lines)+"\n")
 
+with (root / "scripts/measurements/cifar10-costs.csv").open() as f:
+    costs = {row["model"]:row for row in csv.DictReader(f)}
 rows, repeats = [], []
 for i, r in enumerate(ours, 1):
     p, score = r["parameters"], r["test_pct"]
+    record = costs[f"A{i}"]
+    assert int(record["parameters"]) == p and r["id"] in record["source"]
+    gflops = float(record["GFLOPs"])
     delta = score - 93.93
-    rows.append(f"A{i}  ${r['soft_pp']:g}/{r['hard_pp']:g}$ & {p/1e6:.3f} & {100*p/dense:.1f} & {score:.2f} & ${delta:+.2f}$ " + r"\\")
+    rows.append(f"A{i}  ${r['soft_pp']:g}/{r['hard_pp']:g}$ & {p/1e6:.3f} & {100*p/dense:.1f} & {gflops:.3f} & {score:.2f} & ${delta:+.2f}$ " + r"\\")
     if "repeats" in r:
         by_seed = {v["seed"]: v["test_pct"] for v in r["repeats"]}
         assert by_seed[r["recovery_seed"]] == score

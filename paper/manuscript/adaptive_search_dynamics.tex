@@ -1,0 +1,36 @@
+\subsection{Effect of Adaptive Sparsity Scheduling}
+\label{sec:adaptive-lambda-effect}
+
+How quickly does channel selection respond when the controller relaxes
+the sparsity penalty? We examined eight additional 60-epoch searches on
+ResNet-50 with CIFAR-10, one per configuration. At each epoch, we counted
+gates with an opening probability at or below 0.5, before applying the
+minimum-width constraint.
+
+In the search shown in Figure~\ref{fig:adaptive-search-dynamics}, the
+controller increased $\lambda$ while the validation accuracy gap remained
+within the soft tolerance. At epoch 24, the smoothed gap exceeded the hard
+tolerance and the controller began reducing $\lambda$. Over the next six
+epochs, the fraction of closed gates continued to rise from 58\% to 81\%.
+The gap then narrowed while most gates remained closed.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{figures/adaptive_search_dynamics.pdf}
+\caption{Adaptive sparsity control during one ResNet-50 search
+($\lambda_0=0.01$, update factor $1.995$). Shading spans the peaks
+of $\lambda$ and gate closure. Dashed lines mark the soft and hard
+tolerances of 1 and 3 percentage points for the three-epoch mean
+validation gap.}
+\Description{The penalty peaks at epoch 24. The fraction of closed gates
+peaks six epochs later, then declines slightly as the accuracy gap narrows.}
+\label{fig:adaptive-search-dynamics}
+\end{figure}
+
+Across all eight searches, the number of closed gates first reached
+its maximum 5--12 epochs after the last epoch at which $\lambda$ was
+maximal. This delay matters for checkpoint selection. In the illustrated
+run, the smallest candidate failed the validation requirement. The
+selected checkpoint retained more channels and met the requirement.
+The peak of $\lambda$ alone therefore gives little guidance on when
+to stop the search.

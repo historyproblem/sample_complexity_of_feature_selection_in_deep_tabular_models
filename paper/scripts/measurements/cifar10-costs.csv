@@ -1,0 +1,43 @@
+table,model,parameters,macs,GFLOPs,evidence,source
+2,Dense,23547338,1297829888,2.595659776,verified architecture,ResNet-50 32x32; AutoPruner dense reference and A7
+2,A1,5110943,319737200,0.639474400,recorded MACs,article_main_8_verified.csv | pruning_stochastic_timing_recovery8_20261125/w10_l010_s010/inherited
+2,A2,6415681,484519072,0.969038144,recorded MACs,article_main_8_verified.csv | pruning_stochastic_timing_recovery8_20261125/w10_l010_s005/inherited
+2,A3,9053329,811347904,1.622695808,recorded MACs,article_main_8_verified.csv | pruning_stochastic_full4_20261121/gap_0025_005pp/inherited
+2,A4,11883222,1084162704,2.168325408,recorded MACs,article_main_8_verified.csv | pruning_stochastic_timing_recovery8_20261125/w15_l001_s005/inherited
+2,A5,18330512,1214260448,2.428520896,reconstructed from all logged channel counts,pruning_search_triplets_JhJVe4BK.log:320-332 | pruning_search_triplets_20261210_171445/trial_01_seed43/inherited
+2,A6,21847263,1270641984,2.541283968,reconstructed from all logged channel counts,pruning_quality8_training_20261208_204035.log:703-713 | pruning_stochastic_large_quality8_20261208_164929/quality_04/inherited
+2,A7,23547338,1297829888,2.595659776,recorded MACs,article_main_8_verified.csv | pruning_stochastic_stronger2_20261122/gap_0125_025pp/inherited
+2,AutoPruner keep=0.3,10992576,446506960,0.893013920,recorded MACs,autopruner_article_11_flops.csv | 20260905_110157_autopruner_resnet50_cifar10_keep_03_150ep_trial_000_repeat_01_attempt_01
+2,AutoPruner keep=0.5,13241553,613089024,1.226178048,recorded MACs,autopruner_article_11_flops.csv | 20260905_130552_autopruner_resnet50_cifar10_keep_05_150ep_trial_001_repeat_01_attempt_01
+2,AutoPruner keep=0.6,14612429,713947120,1.427894240,recorded MACs,autopruner_article_11_flops.csv | 20260905_150945_autopruner_resnet50_cifar10_keep_06_150ep_trial_002_repeat_01_attempt_01
+2,AutoPruner keep=0.7,15727681,810064272,1.620128544,recorded MACs,autopruner_article_11_flops.csv | 20260905_171338_autopruner_resnet50_cifar10_keep_07_150ep_trial_003_repeat_01_attempt_01
+2,AutoPruner keep=0.8,16312313,869689728,1.739379456,recorded MACs,autopruner_article_11_flops.csv | 20260905_191733_autopruner_resnet50_cifar10_keep_08_150ep_trial_004_repeat_01_attempt_01
+2,AutoPruner keep=0.9,16722089,906138688,1.812277376,recorded MACs,autopruner_article_11_flops.csv | 20260905_212218_autopruner_resnet50_cifar10_keep_09_150ep_trial_005_repeat_01_attempt_01
+2,Stochastic Depth p_L=0.3,dynamic,,1.724740117,"mean of 5 sampled test passes, profiler includes bias adds",tmp_stoch_depth/per_repeat.csv | 20260820_122426_stochastic_depth_resnet50_cifar10_pL03_flops_trial_005_repeat_01_attempt_01
+2,Stochastic Depth p_L=0.5,dynamic,,1.972227295,"mean of 5 sampled test passes, profiler includes bias adds",tmp_stoch_depth/per_repeat.csv | 20260820_095035_stochastic_depth_resnet50_cifar10_pL05_flops_trial_004_repeat_01_attempt_01
+2,Stochastic Depth p_L=0.7,dynamic,,2.235778101,"mean of 5 sampled test passes, profiler includes bias adds",tmp_stoch_depth/per_repeat.csv | 20260820_070439_stochastic_depth_resnet50_cifar10_pL07_flops_trial_003_repeat_01_attempt_01
+2,Stochastic Depth p_L=0.8,dynamic,,2.342197675,"mean of 5 sampled test passes, profiler includes bias adds",tmp_stoch_depth/per_repeat.csv | 20260820_041320_stochastic_depth_resnet50_cifar10_pL08_flops_trial_002_repeat_01_attempt_01
+2,Stochastic Depth p_L=0.9,dynamic,,2.469708074,"mean of 5 sampled test passes, profiler includes bias adds",tmp_stoch_depth/per_repeat.csv | 20260820_011623_stochastic_depth_resnet50_cifar10_pL09_flops_trial_001_repeat_01_attempt_01
+2,Stochastic Depth p_L=1.0,dynamic,,2.599026698,"mean of 5 sampled test passes, profiler includes bias adds",tmp_stoch_depth/per_repeat.csv | 20260819_221337_stochastic_depth_resnet50_cifar10_pL10_dense_reference_trial_000_repeat_01_attempt_01
+8,Weights 5.964,5963562,413920176,0.827840352,recorded MACs,official_test_deployments.csv | pruning_small4_cpu8_20261202T113421Z_aabaTw/hard_8pp
+8,Weights 6.243,6243446,476351408,0.952702816,recorded MACs,official_test_deployments.csv | pruning_small4_cpu8_20261202T113421Z_aabaTw/hard_6pp
+8,Weights 6.450,6450172,515052784,1.030105568,recorded MACs,official_test_deployments.csv | pruning_small4_cpu8_20261202T113421Z_aabaTw/hard_4pp
+8,Weights 6.559,6558620,484204016,0.968408032,recorded MACs,official_test_deployments.csv | pruning_small4_cpu8_20261202T113421Z_aabaTw/hard_5pp
+8,Weights 9.081,9080879,813589472,1.627178944,recorded MACs,official_test_deployments.csv | pruning_stochastic_inheritance4_20261201/compact_7m
+8,Weights 16.678,16678066,1183661008,2.367322016,recorded MACs,official_test_deployments.csv | pruning_stochastic_inheritance4_20261201/middle_12m
+8,Weights 20.653,20653412,1251550688,2.503101376,recorded MACs,official_test_deployments.csv | pruning_stochastic_inheritance4_20261201/large_18m
+8,Weights 21.363,21362688,1262893248,2.525786496,recorded MACs,official_test_deployments.csv | pruning_stochastic_inheritance4_20261201/middle_9m
+9,Fixed 0.0001,23547338,1297829888,2.595659776,recorded MACs,resnet50_fixed_lambda_costs_20261205.json | pruning_stochastic_fixed4_20261204/lambda_0p0001
+9,Fixed 0.001,23547338,1297829888,2.595659776,recorded MACs,resnet50_fixed_lambda_costs_20261205.json | pruning_stochastic_fixed4_20261204/lambda_0p001
+9,Fixed 0.01,23507429,1297191632,2.594383264,recorded MACs,resnet50_fixed_lambda_costs_20261205.json | pruning_stochastic_fixed4_20261204/lambda_0p01
+9,Fixed 0.1,21335836,1262463376,2.524926752,recorded MACs,resnet50_fixed_lambda_costs_20261205.json | pruning_stochastic_fixed4_20261204/lambda_0p1
+9,Fixed 0.25,15799347,1173480240,2.346960480,recorded MACs,resnet50_fixed_lambda_costs_20261205.json | pruning_stochastic_fixed_stronger4_20261205/lambda_0p25
+9,Fixed 0.5,11435976,1067772624,2.135545248,recorded MACs,resnet50_fixed_lambda_costs_20261205.json | pruning_stochastic_fixed_stronger4_20261205/lambda_0p5
+9,Fixed 1,9710536,933875680,1.867751360,recorded MACs,resnet50_fixed_lambda_costs_20261205.json | pruning_stochastic_fixed_stronger4_20261205/lambda_1
+9,Fixed 2,7126315,587341360,1.174682720,recorded MACs,resnet50_fixed_lambda_costs_20261205.json | pruning_stochastic_fixed_stronger4_20261205/lambda_2
+10,Output,20188919,1129115648,2.258231296,recorded MACs,20260907_200401_007709_pruning_nightly/tables/final.csv | J2_output_fixed
+10,Internal,12983435,866854784,1.733709568,recorded MACs,20260907_200401_007709_pruning_nightly/tables/final.csv | J3_internal_fixed
+Appendix,Block 1,18973514,995840000,1.991680000,derived under whole-bottleneck removal with projections retained; unique stage counts,graphics_test_points.csv | fe97480737df4435b340867f383416f1
+Appendix,Block 2,16384458,710627328,1.421254656,derived under whole-bottleneck removal with projections retained; unique stage counts,graphics_test_points.csv | 17bd9d0a8fce4ffda159c42f28d02c93
+Appendix,Block 3,15265738,639324160,1.278648320,derived under whole-bottleneck removal with projections retained; unique stage counts,graphics_test_points.csv | 2dd0a056ba2a4d4497c5efc14b01b244
+Appendix,Block Final,15265738,639324160,1.278648320,derived under whole-bottleneck removal with projections retained; unique stage counts,graphics_test_points.csv | 15c6b05befe6499bb207f408ce47600a
