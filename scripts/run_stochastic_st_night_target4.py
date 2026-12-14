@@ -16,7 +16,7 @@ sys.path.insert(0,str(ROOT/"scripts"))
 import run_stochastic_st_followup as queue
 import run_stochastic_st_full4 as fresh
 from net_complexity.training.one_shot_pruning_config import (
-    STEP_ABLATION, STEP_INITS, STEP_THRESHOLDS, STEP_VALUES, compose_config, validate_config,
+    A5_ABLATION, A5_THRESHOLDS, STEP_ABLATION, STEP_INITS, STEP_THRESHOLDS, STEP_VALUES, compose_config, validate_config,
 )
 from net_complexity.training.one_shot_progress import progress_style,progress_profile
 
@@ -31,12 +31,26 @@ GRID_PROTOCOL = "pruning_v3_lambda_grid12_v1"
 GRID_CONFIG = ROOT / "configs/experiment/pruning_v3/lambda_grid12.yaml"
 
 
+A5_PROTOCOL = "pruning_v3_lambda_a5_extension_v1"
+A5_CONFIG = ROOT / "configs/experiment/pruning_v3/lambda_a5.yaml"
+EXPLICIT_GRIDS = (GRID_PROTOCOL, A5_PROTOCOL)
+
+
 def validate_grid(m):
+    queue.require(m["protocol"] in EXPLICIT_GRIDS, "Unknown lambda grid")
+    extension = m["protocol"] == A5_PROTOCOL
+    count = 3 if extension else 12
     queue.require(m["config"] == "experiment/pruning_v3/stochastic_st_inherited"
-                  and m["target_completed_models"] == m["max_searches"] == 12
+                  and m["target_completed_models"] == m["max_searches"] == count
                   and m["parameter_window"] is None
                   and (m["seed"], m["search_epochs"], m["recovery_epochs"], m["warmup"], m["cpu_threads"])
                   == (42, 60, 90, 10, 8), "Invalid lambda grid schedule")
+    if extension:
+        expected = [dict(id=f"A_{label}", gate_init="paper_resnet50", lambda_init=0.01,
+                         log_step=STEP_VALUES[0], soft_drop=soft, hard_drop=hard)
+                    for label, (soft, hard) in A5_THRESHOLDS.items()]
+        queue.require(m["candidates"] == expected, "Expected only the three new A points")
+        return m
     expected = []
     for label, (step, initial) in zip("AEBCFD", product(STEP_VALUES, STEP_INITS)):
         for size, (soft, hard) in STEP_THRESHOLDS.items():
@@ -48,7 +62,7 @@ def validate_grid(m):
 
 def load_manifest(path=DEFAULT):
     m=yaml.safe_load(Path(path).read_text())
-    if m["protocol"] == GRID_PROTOCOL:
+    if m["protocol"] in EXPLICIT_GRIDS:
         return validate_grid(m)
     quality=m["protocol"]==QUALITY8_PROTOCOL
     expected_protocol=QUALITY8_PROTOCOL if quality else "pruning_v3_night_target4_wide_v2"
@@ -80,7 +94,7 @@ def soft_drop(manifest,row):
 
 
 def in_window(parameters,manifest):
-    if manifest["protocol"] == GRID_PROTOCOL:
+    if manifest["protocol"] in EXPLICIT_GRIDS:
         return True
     w=manifest["parameter_window"]
     return w["minimum"]<=parameters<=w["maximum"]
@@ -92,8 +106,9 @@ def configured(manifest,row,dense,device="cuda:0"):
         f"training_arguments.adaptive_lambda.soft_drop={soft_drop(manifest,row)}",
         f"training_arguments.adaptive_lambda.hard_drop={row['hard_drop']}",
         f"model.gumbel_init_mode={row['gate_init']}"]
-    if manifest["protocol"] == GRID_PROTOCOL:
-        overrides.extend([f"+one_shot.lambda_step_ablation={STEP_ABLATION}",
+    if manifest["protocol"] in EXPLICIT_GRIDS:
+        protocol = A5_ABLATION if manifest["protocol"] == A5_PROTOCOL else STEP_ABLATION
+        overrides.extend([f"+one_shot.lambda_step_ablation={protocol}",
                           f"training_arguments.adaptive_lambda.log_step={row['log_step']}"])
     cfg = compose_config(manifest["config"], overrides, dense_source=dense)
     cfg.device=device
@@ -245,6 +260,39 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
         raise
 
 
+def combine_a5(shared, output):
+    """Use only the two completed A rows from grid12. Never write into that run."""
+    original = shared / "outputs/runs/resnet_lambda12_0e1538e5e809/night_comparison.csv"
+    if not original.is_file():
+        print(f"Prior CSV absent: {original}. Three new results remain in night_comparison.csv.")
+        return
+    rows = []
+    for path, thresholds in ((original, STEP_THRESHOLDS), (output / "night_comparison.csv", A5_THRESHOLDS)):
+        with path.open(newline="") as stream:
+            records = list(csv.DictReader(stream))
+        for label, pair in thresholds.items():
+            name = f"A_{label}"
+            matches = [r for r in records if r["id"] == name]
+            queue.require(len(matches) == 1, f"Missing or duplicate {name} in {path}")
+            r = matches[0]
+            queue.require(r["status"] == "completed" and r["gate_init"] == "paper_resnet50"
+                          and float(r["lambda_init"]) == 0.01 and float(r["log_step"]) == STEP_VALUES[0]
+                          and (float(r["soft_drop"]), float(r["hard_drop"])) == pair
+                          and 0 < int(r["physical_parameters"]) <= 23547338
+                          and 0 <= float(r["test_accuracy"]) <= 1
+                          and 0 <= float(r["recovery_validation_accuracy"]) <= 1,
+                          f"Inconsistent A result in {path}: {name}")
+            rows.append(dict(r, source_run=path.parent.name))
+    path = output / "series_a5.csv"
+    tmp = path.with_suffix(".csv.tmp")
+    with tmp.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(sorted(rows, key=lambda row: int(row["physical_parameters"])))
+    tmp.replace(path)
+    print(f"Five A points: {path}", flush=True)
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config",type=Path,default=DEFAULT)
@@ -257,10 +305,11 @@ def main(argv=None):
     parser.add_argument("--inspect",action="store_true")
     args=parser.parse_args(argv);m=load_manifest(args.config)
     shared=args.shared_root.resolve();output=(args.output or shared/m["output"]).resolve()
-    if args.dry_run and m["protocol"] == GRID_PROTOCOL:
+    if args.dry_run and m["protocol"] in EXPLICIT_GRIDS:
         for row in m["candidates"]:
             configured(m, row, shared / m["reference_output"])
-        plan = {"target_full_models": 12, "maximum_training_epochs": 1800,
+        count = m["target_completed_models"]
+        plan = {"target_full_models": count, "maximum_training_epochs": count * 150,
                 "parameter_window": None, "candidates": m["candidates"]}
         print(json.dumps(plan, indent=2))
         return plan
@@ -290,7 +339,10 @@ def main(argv=None):
         print(f"All{len(configs)}recipes and immutable inputs verified; no training",flush=True);return
     output.mkdir(parents=True,exist_ok=True)
     with queue.queue_lock(output),progress_style(heartbeat_seconds=120,detailed_epochs=False):
-        return execute(m,output,reference_args.dense_source,deadline_unix=args.deadline_unix)
+        state = execute(m,output,reference_args.dense_source,deadline_unix=args.deadline_unix)
+        if m["protocol"] == A5_PROTOCOL and state["status"] == "target_completed":
+            combine_a5(shared, output)
+        return state
 
 
 if __name__=="__main__":
