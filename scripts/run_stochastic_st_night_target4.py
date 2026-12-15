@@ -1,5 +1,6 @@
 """Run a validated ResNet search, recovery and frozen-test queue."""
 import argparse
+import hashlib
 import csv
 import json
 from itertools import product
@@ -16,6 +17,7 @@ sys.path.insert(0,str(ROOT/"scripts"))
 import run_stochastic_st_followup as queue
 import run_stochastic_st_full4 as fresh
 from net_complexity.training.one_shot_pruning_config import (
+    LARGE_A_THRESHOLDS, resolved_branch_plan,
     STEP_ABLATION, STEP_INITS, STEP_THRESHOLDS, STEP_VALUES, compose_config, validate_config,
 )
 from net_complexity.training.one_shot_progress import progress_style,progress_profile
@@ -31,12 +33,50 @@ GRID_PROTOCOL = "pruning_v3_lambda_grid12_v1"
 GRID_CONFIG = ROOT / "configs/experiment/pruning_v3/lambda_grid12.yaml"
 
 
+LARGE_A_PROTOCOL = "pruning_v3_lambda_a_large6_v1"
+LARGE_A_CONFIG = ROOT / "configs/experiment/pruning_v3/lambda_a_large6.yaml"
+EXPLICIT_GRIDS = (GRID_PROTOCOL, LARGE_A_PROTOCOL)
+
+
+def verify_prior_a(cfg):
+    """Fingerprint shared by all four archived search/recovery configs in grid12.
+    Input directories are machine-specific. Their file hashes are checked separately.
+    """
+    plain = OmegaConf.to_container(cfg, resolve=True)
+    adaptive = plain["training_arguments"]["adaptive_lambda"]
+    for key in ("soft_drop", "hard_drop"):
+        del adaptive[key]
+    guided = plain["accuracy_guided"]
+    for key, path in guided["reference"].items():
+        guided["reference"][key] = Path(path).name
+    guided["initializer"]["path"] = Path(guided["initializer"]["path"]).name
+    raw = json.dumps(plain, sort_keys=True, separators=(",", ":")).encode()
+    queue.require(hashlib.sha256(raw).hexdigest() ==
+                  "cc65b341b76e962e771fa4e3f643708f454ee3a0a1ab2b5290a6d827d18f5a00",
+                  "Non-tolerance settings differ from archived A_5m and A_10m")
+    plan = resolved_branch_plan(cfg)
+    queue.require([(b["id"], b["training_seed"]) for b in plan] == [("inherited", 42)],
+                  "Expected one inherited recovery with seed 42")
+
+
 def validate_grid(m):
+    queue.require(m["protocol"] in EXPLICIT_GRIDS, "Unknown lambda grid")
+    large = m["protocol"] == LARGE_A_PROTOCOL
+    count = 6 if large else 12
     queue.require(m["config"] == "experiment/pruning_v3/stochastic_st_inherited"
-                  and m["target_completed_models"] == m["max_searches"] == 12
+                  and m["target_completed_models"] == m["max_searches"] == count
                   and m["parameter_window"] is None
                   and (m["seed"], m["search_epochs"], m["recovery_epochs"], m["warmup"], m["cpu_threads"])
                   == (42, 60, 90, 10, 8), "Invalid lambda grid schedule")
+    if large:
+        base = yaml.safe_load(GRID_CONFIG.read_text())
+        for field in ("reference_sha256", "initializer_model_state_hash", "split_indices_hash"):
+            queue.require(m[field] == base[field], f"Grid12 reference mismatch: {field}")
+        expected = [dict(id=name, gate_init="paper_resnet50", lambda_init=0.01,
+                         log_step=STEP_VALUES[0], soft_drop=soft, hard_drop=hard)
+                    for name, (soft, hard) in LARGE_A_THRESHOLDS.items()]
+        queue.require(m["candidates"] == expected, "Expected exactly six new A tolerance pairs")
+        return m
     expected = []
     for label, (step, initial) in zip("AEBCFD", product(STEP_VALUES, STEP_INITS)):
         for size, (soft, hard) in STEP_THRESHOLDS.items():
@@ -48,7 +88,7 @@ def validate_grid(m):
 
 def load_manifest(path=DEFAULT):
     m=yaml.safe_load(Path(path).read_text())
-    if m["protocol"] == GRID_PROTOCOL:
+    if m["protocol"] in EXPLICIT_GRIDS:
         return validate_grid(m)
     quality=m["protocol"]==QUALITY8_PROTOCOL
     expected_protocol=QUALITY8_PROTOCOL if quality else "pruning_v3_night_target4_wide_v2"
@@ -80,7 +120,7 @@ def soft_drop(manifest,row):
 
 
 def in_window(parameters,manifest):
-    if manifest["protocol"] == GRID_PROTOCOL:
+    if manifest["protocol"] in EXPLICIT_GRIDS:
         return True
     w=manifest["parameter_window"]
     return w["minimum"]<=parameters<=w["maximum"]
@@ -92,12 +132,14 @@ def configured(manifest,row,dense,device="cuda:0"):
         f"training_arguments.adaptive_lambda.soft_drop={soft_drop(manifest,row)}",
         f"training_arguments.adaptive_lambda.hard_drop={row['hard_drop']}",
         f"model.gumbel_init_mode={row['gate_init']}"]
-    if manifest["protocol"] == GRID_PROTOCOL:
+    if manifest["protocol"] in EXPLICIT_GRIDS:
         overrides.extend([f"+one_shot.lambda_step_ablation={STEP_ABLATION}",
                           f"training_arguments.adaptive_lambda.log_step={row['log_step']}"])
     cfg = compose_config(manifest["config"], overrides, dense_source=dense)
     cfg.device=device
     validate_config(cfg)
+    if manifest["protocol"] == LARGE_A_PROTOCOL:
+        verify_prior_a(cfg)
     return cfg
 
 
@@ -257,10 +299,11 @@ def main(argv=None):
     parser.add_argument("--inspect",action="store_true")
     args=parser.parse_args(argv);m=load_manifest(args.config)
     shared=args.shared_root.resolve();output=(args.output or shared/m["output"]).resolve()
-    if args.dry_run and m["protocol"] == GRID_PROTOCOL:
+    if args.dry_run and m["protocol"] in EXPLICIT_GRIDS:
         for row in m["candidates"]:
             configured(m, row, shared / m["reference_output"])
-        plan = {"target_full_models": 12, "maximum_training_epochs": 1800,
+        count = m["target_completed_models"]
+        plan = {"target_full_models": count, "maximum_training_epochs": count * 150,
                 "parameter_window": None, "candidates": m["candidates"]}
         print(json.dumps(plan, indent=2))
         return plan
