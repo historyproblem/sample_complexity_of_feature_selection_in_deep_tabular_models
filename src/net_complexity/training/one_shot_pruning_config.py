@@ -30,6 +30,15 @@ STEP_THRESHOLDS = {"5m": (0.01, 0.03), "10m": (0.00025, 0.0034)}
 A5_ABLATION = "lambda_a5_extension_v1"
 # Nominal size labels only. Always keep the actual validation-selected size.
 A5_THRESHOLDS = {"12m": (0.00025, 0.0032), "16m": (0.00025, 0.0018), "21m": (0.00025, 0.001)}
+TWO_MODES_ABLATION = "lambda_two_modes_12h_v1"
+# (initial lambda, soft drop, hard drop). Only the weak 0.32 pp counterpart is new.
+TWO_MODES = {
+    "strong_A2": (0.01, 0.005, 0.03),
+    "weak_A6": (0.001, 0.000125, 0.0031),
+    "strong_A6": (0.01, 0.000125, 0.0031),
+    "weak_A2": (0.001, 0.005, 0.03),
+    "weak_032": (0.001, 0.00025, 0.0032),
+}
 HANDOFF_PROTOCOL = "pruning_v3_optimizer_scheduler_handoff_60_90"
 MAPPED_REPEATS_PROTOCOL = "pruning_v3_mapped_optimizer_fresh_scheduler_repeats2_60_90"
 QUALITY_RECOVERY_PROTOCOL = "pruning_v3_quality_recovery_single_60_90"
@@ -220,19 +229,26 @@ def validate_config(config):
         allowed_initial = (night_lambdas if night else (.0003, .0001) if weak_initial else
                            FIXED_SEARCH_LAMBDAS if fixed else ((0.001, 0.01) if timing else (0.001,)))
         if step_grid:
-            extension = one["lambda_step_ablation"] == A5_ABLATION
-            thresholds = A5_THRESHOLDS if extension else STEP_THRESHOLDS
-            if extension:
+            study = one["lambda_step_ablation"]
+            pair = (adaptive["soft_drop"], adaptive["hard_drop"])
+            if study == TWO_MODES_ABLATION:
+                _require(adaptive["log_step"] == STEP_VALUES[0]
+                         and (adaptive["alpha_init"], *pair) in TWO_MODES.values(),
+                         "two-mode study requires a registered setting and the shared numeric step")
+            elif study == A5_ABLATION:
                 _require(adaptive["alpha_init"] == 0.01 and adaptive["log_step"] == STEP_VALUES[0],
                          "A5 requires the original A initialization and step")
-            _require(one["lambda_step_ablation"] in (STEP_ABLATION, A5_ABLATION) and inherited_stochastic
+                _require(pair in A5_THRESHOLDS.values(), "invalid A5 thresholds")
+            else:
+                _require(study == STEP_ABLATION and pair in STEP_THRESHOLDS.values(),
+                         "invalid explicit lambda study or thresholds")
+            _require(inherited_stochastic
                      and not (night or timing or fixed or weak_initial)
                      and plain["model"]["gumbel_init_mode"] == "paper_resnet50",
                      "explicit step grid requires the original stochastic inherited recipe")
             _require(adaptive["enabled"] is True and adaptive["control_mode"] == "accuracy_only"
                      and adaptive["initial_search_warmup"] == 10 and adaptive["log_step"] in STEP_VALUES
-                     and plain["model"]["lambda_coef"] == adaptive["alpha_init"]
-                     and (adaptive["soft_drop"], adaptive["hard_drop"]) in thresholds.values(),
+                     and plain["model"]["lambda_coef"] == adaptive["alpha_init"],
                      "invalid explicit lambda step, initialization or threshold pair")
             allowed_initial = STEP_INITS
         _require(adaptive["alpha_init"] in allowed_initial and adaptive["alpha_min"] == 1e-8

@@ -16,7 +16,8 @@ sys.path.insert(0,str(ROOT/"scripts"))
 import run_stochastic_st_followup as queue
 import run_stochastic_st_full4 as fresh
 from net_complexity.training.one_shot_pruning_config import (
-    A5_ABLATION, A5_THRESHOLDS, STEP_ABLATION, STEP_INITS, STEP_THRESHOLDS, STEP_VALUES, compose_config, validate_config,
+    A5_ABLATION, A5_THRESHOLDS, STEP_ABLATION, STEP_INITS, STEP_THRESHOLDS, STEP_VALUES,
+    TWO_MODES, TWO_MODES_ABLATION, compose_config, validate_config,
 )
 from net_complexity.training.one_shot_progress import progress_style,progress_profile
 
@@ -33,18 +34,29 @@ GRID_CONFIG = ROOT / "configs/experiment/pruning_v3/lambda_grid12.yaml"
 
 A5_PROTOCOL = "pruning_v3_lambda_a5_extension_v1"
 A5_CONFIG = ROOT / "configs/experiment/pruning_v3/lambda_a5.yaml"
-EXPLICIT_GRIDS = (GRID_PROTOCOL, A5_PROTOCOL)
+TWO_MODES_PROTOCOL = "pruning_v3_two_modes_12h_v1"
+TWO_MODES_CONFIG = ROOT / "configs/experiment/pruning_v3/lambda_two_modes.yaml"
+EXPLICIT_GRIDS = {GRID_PROTOCOL: STEP_ABLATION, A5_PROTOCOL: A5_ABLATION,
+                  TWO_MODES_PROTOCOL: TWO_MODES_ABLATION}
+WINDOW_SECONDS = 12 * 3600
 
 
 def validate_grid(m):
     queue.require(m["protocol"] in EXPLICIT_GRIDS, "Unknown lambda grid")
     extension = m["protocol"] == A5_PROTOCOL
-    count = 3 if extension else 12
+    two_modes = m["protocol"] == TWO_MODES_PROTOCOL
+    count = len(TWO_MODES) if two_modes else (3 if extension else 12)
     queue.require(m["config"] == "experiment/pruning_v3/stochastic_st_inherited"
                   and m["target_completed_models"] == m["max_searches"] == count
                   and m["parameter_window"] is None
                   and (m["seed"], m["search_epochs"], m["recovery_epochs"], m["warmup"], m["cpu_threads"])
                   == (42, 60, 90, 10, 8), "Invalid lambda grid schedule")
+    if two_modes:
+        expected = [dict(id=name, gate_init="paper_resnet50", lambda_init=initial,
+                         log_step=STEP_VALUES[0], soft_drop=soft, hard_drop=hard)
+                    for name, (initial, soft, hard) in TWO_MODES.items()]
+        queue.require(m["candidates"] == expected, "Two-mode queue order or settings changed")
+        return m
     if extension:
         expected = [dict(id=f"A_{label}", gate_init="paper_resnet50", lambda_init=0.01,
                          log_step=STEP_VALUES[0], soft_drop=soft, hard_drop=hard)
@@ -107,7 +119,7 @@ def configured(manifest,row,dense,device="cuda:0"):
         f"training_arguments.adaptive_lambda.hard_drop={row['hard_drop']}",
         f"model.gumbel_init_mode={row['gate_init']}"]
     if manifest["protocol"] in EXPLICIT_GRIDS:
-        protocol = A5_ABLATION if manifest["protocol"] == A5_PROTOCOL else STEP_ABLATION
+        protocol = EXPLICIT_GRIDS[manifest["protocol"]]
         overrides.extend([f"+one_shot.lambda_step_ablation={protocol}",
                           f"training_arguments.adaptive_lambda.log_step={row['log_step']}"])
     cfg = compose_config(manifest["config"], overrides, dense_source=dense)
@@ -154,6 +166,20 @@ def review_existing_search(source,config,manifest,row,reviewer):
     return reviewer(source,config,manifest,row,from_old_queue=False)
 
 
+def midpoint_reserve(search_seconds, recovery_seconds, *, search_done=False):
+    """Reserve through epoch 75 (60 + 15), and at least half the run by time.
+
+    Start from the slow end of recent timings (82 min search, 102 min recovery).
+    Increase each estimate if this queue is slower. Allow 6 min for overhead.
+    """
+    search = max(82 * 60, search_seconds)
+    recovery = max(102 * 60, recovery_seconds)
+    if search_done:
+        # Recheck after the actual search. Keep the checkpoint if the GPU slowed.
+        return recovery * 15 / 90 + 3 * 60
+    return max(search + recovery * 15 / 90, (search + recovery) / 2) + 6 * 60
+
+
 def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None,check_recovery=None,
             deadline_unix=None,search_reserve_seconds=5760,recovery_reserve_seconds=6840,clock=None):
     from net_complexity.training.one_shot_pruning import run_one_shot_pruning
@@ -163,6 +189,11 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
     tester_class=tester_class or DeploymentTests
     check_recovery=check_recovery or queue.check_completed
     clock=clock or time.time
+    two_modes = manifest["protocol"] == TWO_MODES_PROTOCOL
+    if two_modes:
+        validate_grid(manifest)
+        if deadline_unix is None:
+            deadline_unix = clock() + WINDOW_SECONDS
     queue.require(deadline_unix is None or float("-inf") < deadline_unix < float("inf"), "Deadline must be finite")
     queue.require(search_reserve_seconds>0 and recovery_reserve_seconds>0,"Stage reserves must be positive")
     output.mkdir(parents=True,exist_ok=True)
@@ -175,6 +206,15 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
     receipt=output/"night_manifest.json"
     if receipt.exists():queue.require(queue.read_json(receipt)==identity,"Night grid/code changed; use a fresh output")
     else:queue.write_json(receipt,identity)
+    # Keep the original deadline and observed speeds if the command is retried.
+    slow_search = slow_recovery = 0.0
+    if two_modes:
+        deadline_unix = min(deadline_unix, clock() + WINDOW_SECONDS)
+        if (output / "night_state.json").exists():
+            saved = queue.read_json(output / "night_state.json")["operational_time_budget"]
+            deadline_unix = min(deadline_unix, saved["deadline_unix"])
+            slow_search = saved["max_search_seconds"]
+            slow_recovery = saved["max_recovery_seconds"]
     # Refuse partial/mismatched prior artifacts BEFORE any new fit on resume.
     for row in manifest["candidates"]:
         source=output/row["id"]/"internal/search";recovery=output/row["id"]/"internal/recovery"
@@ -190,6 +230,12 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
     state["operational_time_budget"]={"deadline_unix":deadline_unix,
         "search_reserve_seconds":search_reserve_seconds,"recovery_and_test_reserve_seconds":recovery_reserve_seconds,
         "hard_kill_enabled":False}
+    if two_modes:
+        state["operational_time_budget"] = {
+            "deadline_unix": deadline_unix, "hard_kill_enabled": False,
+            "midpoint_epoch": 75, "max_search_seconds": slow_search,
+            "max_recovery_seconds": slow_recovery,
+        }
     persist(output,state)
     deferred=False
 
@@ -197,6 +243,11 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
         nonlocal deferred
         reserve=search_reserve_seconds if phase=="search" else recovery_reserve_seconds
         remaining=deadline_unix-clock() if deadline_unix is not None else float("inf")
+        if two_modes:
+            reserve = midpoint_reserve(slow_search, slow_recovery, search_done=phase == "recovery")
+            record[phase + "_admission"] = dict(remaining_seconds=remaining, reserve_seconds=reserve)
+            print(f"[night] {record['id']} before {phase}: remaining={remaining/60:.1f}min, "
+                  f"required through epoch 75={reserve/60:.1f}min", flush=True)
         if remaining>=reserve:return True
         deferred=True
         record["status"]="deferred_"+phase+"_time_budget"
@@ -212,6 +263,7 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
             identifier=row["id"];cfg=configs[identifier]
             source=output/identifier/"internal/search";recovery=output/identifier/"internal/recovery"
             if not source.exists() and not may_start("search",record):break
+            start_search = clock() if two_modes and not source.exists() else None
             record["status"]="searching";persist(output,state)
             print(f"[night] {identifier}: lambda_init={row['lambda_init']}, gate_init={row['gate_init']}, "
                   f"soft={soft_drop(manifest,row)}, hard={row['hard_drop']}; {'reuse completed search' if source.exists() else 'search60'}",flush=True)
@@ -230,7 +282,11 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
                     print(f"[night] {identifier}: SKIP {review['physical_parameters']:,}parameters; "
                           "search checkpoint retained, no recovery/test",flush=True)
                     continue
+                if start_search is not None:
+                    slow_search = max(slow_search, clock() - start_search)
+                    state["operational_time_budget"]["max_search_seconds"] = slow_search
                 if not recovery.exists() and not may_start("recovery",record):break
+                start_recovery = clock() if two_modes and not recovery.exists() else None
                 record["status"]="recovering";persist(output,state)
                 tester=tester_class(output/"evaluations"/identifier,[identifier],"cuda:0",branches=("inherited",))
                 if recovery.exists():
@@ -240,6 +296,9 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
                         keep_epoch_checkpoints=False,frozen_deployment_callback=tester.callback(cfg))
                 branch=check_recovery(recovery,cfg,review)
                 test=tester.finish()
+                if start_recovery is not None:
+                    slow_recovery = max(slow_recovery, clock() - start_recovery)
+                    state["operational_time_budget"]["max_recovery_seconds"] = slow_recovery
                 queue.require(test["status"]=="completed" and len(test["runs"])==1,
                               "Recovery test incomplete; retry inference without retraining")
                 record.update(status="completed",recovery_validation_accuracy=branch["validation"]["accuracy"],
@@ -311,6 +370,9 @@ def main(argv=None):
         count = m["target_completed_models"]
         plan = {"target_full_models": count, "maximum_training_epochs": count * 150,
                 "parameter_window": None, "candidates": m["candidates"]}
+        if m["protocol"] == TWO_MODES_PROTOCOL:
+            plan.update(window_seconds=WINDOW_SECONDS, midpoint_epoch=75,
+                        initial_midpoint_reserve_seconds=midpoint_reserve(0, 0))
         print(json.dumps(plan, indent=2))
         return plan
     if args.dry_run:
