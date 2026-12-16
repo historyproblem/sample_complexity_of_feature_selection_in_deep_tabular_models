@@ -17,7 +17,7 @@ sys.path.insert(0,str(ROOT/"scripts"))
 import run_stochastic_st_followup as queue
 import run_stochastic_st_full4 as fresh
 from net_complexity.training.one_shot_pruning_config import (
-    LARGE_A_THRESHOLDS, resolved_branch_plan,
+    LARGE_A_THRESHOLDS, SUB5_THRESHOLDS, resolved_branch_plan,
     STEP_ABLATION, STEP_INITS, STEP_THRESHOLDS, STEP_VALUES, compose_config, validate_config,
 )
 from net_complexity.training.one_shot_progress import progress_style,progress_profile
@@ -35,7 +35,11 @@ GRID_CONFIG = ROOT / "configs/experiment/pruning_v3/lambda_grid12.yaml"
 
 LARGE_A_PROTOCOL = "pruning_v3_lambda_a_large6_v1"
 LARGE_A_CONFIG = ROOT / "configs/experiment/pruning_v3/lambda_a_large6.yaml"
-EXPLICIT_GRIDS = (GRID_PROTOCOL, LARGE_A_PROTOCOL)
+SUB5_PROTOCOL = "pruning_v3_a_under5m_v1"
+SUB5_CONFIG = ROOT / "configs/experiment/pruning_v3/lambda_a_under5m.yaml"
+SUB5_WINDOW = {"minimum": 1, "maximum": 4_999_999}
+SUB5_SECONDS = 12 * 3600 + 50 * 60
+EXPLICIT_GRIDS = (GRID_PROTOCOL, LARGE_A_PROTOCOL, SUB5_PROTOCOL)
 
 
 def verify_prior_a(cfg):
@@ -62,20 +66,23 @@ def verify_prior_a(cfg):
 def validate_grid(m):
     queue.require(m["protocol"] in EXPLICIT_GRIDS, "Unknown lambda grid")
     large = m["protocol"] == LARGE_A_PROTOCOL
-    count = 6 if large else 12
+    compact = m["protocol"] == SUB5_PROTOCOL
+    count = len(SUB5_THRESHOLDS) if compact else (6 if large else 12)
+    target = 5 if compact else count
     queue.require(m["config"] == "experiment/pruning_v3/stochastic_st_inherited"
-                  and m["target_completed_models"] == m["max_searches"] == count
-                  and m["parameter_window"] is None
+                  and m["target_completed_models"] == target and m["max_searches"] == count
+                  and m["parameter_window"] == (SUB5_WINDOW if compact else None)
                   and (m["seed"], m["search_epochs"], m["recovery_epochs"], m["warmup"], m["cpu_threads"])
                   == (42, 60, 90, 10, 8), "Invalid lambda grid schedule")
-    if large:
+    if large or compact:
+        pairs = SUB5_THRESHOLDS if compact else LARGE_A_THRESHOLDS
         base = yaml.safe_load(GRID_CONFIG.read_text())
         for field in ("reference_sha256", "initializer_model_state_hash", "split_indices_hash"):
             queue.require(m[field] == base[field], f"Grid12 reference mismatch: {field}")
         expected = [dict(id=name, gate_init="paper_resnet50", lambda_init=0.01,
                          log_step=STEP_VALUES[0], soft_drop=soft, hard_drop=hard)
-                    for name, (soft, hard) in LARGE_A_THRESHOLDS.items()]
-        queue.require(m["candidates"] == expected, "Expected exactly six new A tolerance pairs")
+                    for name, (soft, hard) in pairs.items()]
+        queue.require(m["candidates"] == expected, "Expected the registered A tolerance pairs in order")
         return m
     expected = []
     for label, (step, initial) in zip("AEBCFD", product(STEP_VALUES, STEP_INITS)):
@@ -120,6 +127,8 @@ def soft_drop(manifest,row):
 
 
 def in_window(parameters,manifest):
+    if manifest["protocol"] == SUB5_PROTOCOL:
+        return 0 < parameters < 5_000_000
     if manifest["protocol"] in EXPLICIT_GRIDS:
         return True
     w=manifest["parameter_window"]
@@ -138,7 +147,7 @@ def configured(manifest,row,dense,device="cuda:0"):
     cfg = compose_config(manifest["config"], overrides, dense_source=dense)
     cfg.device=device
     validate_config(cfg)
-    if manifest["protocol"] == LARGE_A_PROTOCOL:
+    if manifest["protocol"] in (LARGE_A_PROTOCOL, SUB5_PROTOCOL):
         verify_prior_a(cfg)
     return cfg
 
@@ -190,6 +199,17 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
     tester_class=tester_class or DeploymentTests
     check_recovery=check_recovery or queue.check_completed
     clock=clock or time.time
+    compact = manifest["protocol"] == SUB5_PROTOCOL
+    if compact:
+        validate_grid(manifest)
+        limit = clock() + SUB5_SECONDS
+        deadline_unix = min(limit, deadline_unix) if deadline_unix is not None else limit
+        search_reserve_seconds, recovery_reserve_seconds = 86 * 60, 82 * 60
+        if (output / "night_state.json").exists():
+            saved = queue.read_json(output / "night_state.json")["operational_time_budget"]
+            deadline_unix = min(deadline_unix, saved["deadline_unix"])
+            search_reserve_seconds = max(search_reserve_seconds, saved["search_reserve_seconds"])
+            recovery_reserve_seconds = max(recovery_reserve_seconds, saved["recovery_and_test_reserve_seconds"])
     queue.require(deadline_unix is None or float("-inf") < deadline_unix < float("inf"), "Deadline must be finite")
     queue.require(search_reserve_seconds>0 and recovery_reserve_seconds>0,"Stage reserves must be positive")
     output.mkdir(parents=True,exist_ok=True)
@@ -217,8 +237,25 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
     state["operational_time_budget"]={"deadline_unix":deadline_unix,
         "search_reserve_seconds":search_reserve_seconds,"recovery_and_test_reserve_seconds":recovery_reserve_seconds,
         "hard_kill_enabled":False}
+    if compact:
+        state["operational_time_budget"].update(
+            launcher_term_unix=deadline_unix + 300, launcher_kill_unix=deadline_unix + 600,
+            hard_kill_enabled=os.environ.get("SUB5_TIMEOUT_ACTIVE") == "1")
     persist(output,state)
     deferred=False
+
+    def update_reserve(phase, record, started):
+        nonlocal search_reserve_seconds, recovery_reserve_seconds
+        if not compact:
+            return
+        elapsed = clock() - started
+        record[phase + "_seconds"] = elapsed
+        if phase == "search":
+            search_reserve_seconds = max(search_reserve_seconds, elapsed + 240)
+        else:
+            recovery_reserve_seconds = max(recovery_reserve_seconds, elapsed + 240)
+        state["operational_time_budget"].update(search_reserve_seconds=search_reserve_seconds,
+            recovery_and_test_reserve_seconds=recovery_reserve_seconds)
 
     def may_start(phase,record):
         nonlocal deferred
@@ -239,6 +276,8 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
             identifier=row["id"];cfg=configs[identifier]
             source=output/identifier/"internal/search";recovery=output/identifier/"internal/recovery"
             if not source.exists() and not may_start("search",record):break
+            new_search = not source.exists()
+            search_started = clock() if compact else None
             record["status"]="searching";persist(output,state)
             print(f"[night] {identifier}: lambda_init={row['lambda_init']}, gate_init={row['gate_init']}, "
                   f"soft={soft_drop(manifest,row)}, hard={row['hard_drop']}; {'reuse completed search' if source.exists() else 'search60'}",flush=True)
@@ -248,6 +287,8 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
                 if not source.exists():
                     trainer(cfg,source,search_only=True,bounded_checkpoints=True,keep_epoch_checkpoints=False)
                 review=review_existing_search(source,cfg,manifest,row,reviewer)
+                if new_search:
+                    update_reserve("search", record, search_started)
                 state["searches_completed"]+=1
                 record.update(physical_parameters=review["physical_parameters"],
                     search_validation_accuracy=review["validation_accuracy"],selected_search_epoch=review["selected_epoch"],
@@ -258,6 +299,8 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
                           "search checkpoint retained, no recovery/test",flush=True)
                     continue
                 if not recovery.exists() and not may_start("recovery",record):break
+                new_recovery = not recovery.exists()
+                recovery_started = clock() if compact else None
                 record["status"]="recovering";persist(output,state)
                 tester=tester_class(output/"evaluations"/identifier,[identifier],"cuda:0",branches=("inherited",))
                 if recovery.exists():
@@ -269,6 +312,12 @@ def execute(manifest,output,dense,*,trainer=None,reviewer=None,tester_class=None
                 test=tester.finish()
                 queue.require(test["status"]=="completed" and len(test["runs"])==1,
                               "Recovery test incomplete; retry inference without retraining")
+                if new_recovery:
+                    update_reserve("recovery", record, recovery_started)
+                if compact:
+                    final_size = test["runs"][0]["physical_parameters"]
+                    queue.require(final_size == review["physical_parameters"] and in_window(final_size, manifest),
+                                  "Tested network does not match the selected sub-5M model")
                 record.update(status="completed",recovery_validation_accuracy=branch["validation"]["accuracy"],
                               test_accuracy=test["runs"][0]["test"]["accuracy"])
                 state["completed_models"].append(identifier);persist(output,state)
@@ -303,8 +352,10 @@ def main(argv=None):
         for row in m["candidates"]:
             configured(m, row, shared / m["reference_output"])
         count = m["target_completed_models"]
-        plan = {"target_full_models": count, "maximum_training_epochs": count * 150,
-                "parameter_window": None, "candidates": m["candidates"]}
+        plan = {"target_full_models": count, "maximum_training_epochs": 60*m["max_searches"] + 90*count,
+                "parameter_window": m["parameter_window"], "candidates": m["candidates"]}
+        if m["protocol"] == SUB5_PROTOCOL:
+            plan.update(max_searches=m["max_searches"], stage_deadline_seconds=SUB5_SECONDS)
         print(json.dumps(plan, indent=2))
         return plan
     if args.dry_run:

@@ -36,6 +36,17 @@ LARGE_A_THRESHOLDS = {
     "A_s0125_h32": (0.000125, 0.0032),
     "A_s005_h02": (0.00005, 0.0002),
 }
+SUB5_THRESHOLDS = {
+    "sub5_01": (0.02, 0.09),
+    "sub5_02": (0.03, 0.12),
+    "sub5_03": (0.015, 0.06),
+    "sub5_04": (0.04, 0.15),
+    "sub5_05": (0.025, 0.1),
+    "sub5_06": (0.06, 0.12),
+    "sub5_07": (0.02, 0.18),
+    "sub5_08": (0.01, 0.1),
+    "sub5_09": (0.05, 0.08),
+}
 HANDOFF_PROTOCOL = "pruning_v3_optimizer_scheduler_handoff_60_90"
 MAPPED_REPEATS_PROTOCOL = "pruning_v3_mapped_optimizer_fresh_scheduler_repeats2_60_90"
 QUALITY_RECOVERY_PROTOCOL = "pruning_v3_quality_recovery_single_60_90"
@@ -231,12 +242,13 @@ def validate_config(config):
                      and plain["model"]["gumbel_init_mode"] == "paper_resnet50",
                      "explicit step grid requires the original stochastic inherited recipe")
             pair = (adaptive["soft_drop"], adaptive["hard_drop"])
-            large_a = (pair in LARGE_A_THRESHOLDS.values() and adaptive["alpha_init"] == 0.01
+            registered_a = (pair in (*LARGE_A_THRESHOLDS.values(), *SUB5_THRESHOLDS.values())
+                       and adaptive["alpha_init"] == 0.01
                        and adaptive["log_step"] == STEP_VALUES[0])
             _require(adaptive["enabled"] is True and adaptive["control_mode"] == "accuracy_only"
                      and adaptive["initial_search_warmup"] == 10 and adaptive["log_step"] in STEP_VALUES
                      and plain["model"]["lambda_coef"] == adaptive["alpha_init"]
-                     and (pair in STEP_THRESHOLDS.values() or large_a),
+                     and (pair in STEP_THRESHOLDS.values() or registered_a),
                      "invalid explicit lambda step, initialization or threshold pair")
             allowed_initial = STEP_INITS
         _require(adaptive["alpha_init"] in allowed_initial and adaptive["alpha_min"] == 1e-8
