@@ -47,6 +47,9 @@ def require(condition, message):
 
 def load_manifest(path=DEFAULT_CONFIG):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if data["version"] == 3:
+        from mobilenet_lambda_pairs import expand_pairs
+        return expand_pairs(data)
     require(set(data) == {"version", "experiment", "output", "data", "reference_archive",
                           "common", "searches", "runs"}, "Unknown or missing cohort fields")
     if data["version"] == 2:
@@ -123,6 +126,8 @@ def build_plan(manifest, *, output=None, data_root=None, reference=None, device=
     output = Path(output or repo_root / manifest["output"]).resolve()
     data_root = Path(data_root or repo_root / manifest["data"]).resolve()
     files = CODE_FILES + (("scripts/run_mobilenet_eight.py",) if manifest["version"] == 2 else ())
+    if manifest["version"] == 3:
+        files += ("scripts/mobilenet_lambda_pairs.py", "scripts/prepare_uploaded_tinyimagenet.py")
     code = {name: sha256_file(repo_root / name) for name in files}
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_root, text=True).strip()
     identity = {"manifest": manifest, "code": code, "reference": reference,
@@ -169,9 +174,18 @@ def compose_configs(plan):
                         f"training_arguments.adaptive_lambda.lambda_max={common['lambda_max']}",
                         f"training_arguments.adaptive_lambda.auto_log_step_epoch_fraction={spec['auto_log_step_epoch_fraction']}",
                     ]
+                if manifest["version"] == 3:
+                    accelerated = spec["mode"] == "accelerated"
+                    overrides += [
+                        f"training_arguments.adaptive_lambda.log_step_init={common['log_step_init']}",
+                        f"training_arguments.adaptive_lambda.adaptive_log_step_enabled={str(accelerated).lower()}",
+                    ]
                 cfg = compose(config_name="cyclic_channel_train", overrides=overrides)
                 cfg.run_history.run_name = cfg.mlflow.run_name = item["id"]
                 configs[kind][item["id"]] = OmegaConf.create(OmegaConf.to_container(cfg, resolve=True))
+    if manifest["version"] == 3:
+        from mobilenet_lambda_pairs import verify_pair_configs
+        verify_pair_configs(plan, configs)
     return configs
 
 
@@ -310,6 +324,12 @@ def execute_plan(plan, configs, *, stage="all", trainer=None):
                 "mask_sha256": source.get("mask_sha256"), "validation_accuracy": result.get("validation_accuracy"),
                 "test_accuracy": result.get("test_accuracy"), "selected_recovery_epoch": result.get("selected_recovery_epoch"),
                 "recovery_dir": result.get("run_dir"), "error": result.get("error")})
+            if manifest["version"] == 3:
+                rows[-1].update(mode=spec["mode"], boosted_epochs=source.get("boosted_epochs"),
+                                max_boost_level=source.get("max_boost_level"))
+        if manifest["version"] == 3:
+            from mobilenet_lambda_pairs import write_pairs
+            write_pairs(plan["output"], rows)
         completed_epochs = sum(specs[name]["search_epochs"] for name in state["searches"])
         completed_epochs += sum(specs[item["search"]]["recovery_epochs"] for item in manifest["runs"]
                                 if state["recoveries"].get(item["id"], {}).get("status") == "completed")
@@ -354,6 +374,10 @@ def execute_plan(plan, configs, *, stage="all", trainer=None):
                     if cutoff is not None:
                         result["lambda_at_cutoff"] = math.isclose(result["lambda_final"], cutoff)
                 artifacts = [directory / "single_pass_search.json"]
+                if manifest["version"] == 3:
+                    from mobilenet_lambda_pairs import step_summary
+                    artifacts.append(run_dir / "history.csv")
+                    result.update(step_summary(artifacts[-1], item))
             else:
                 source_root = stage_directory(plan, "search", item["search"])
                 raw = trainer(cfg, directory, reuse_search_from=source_root)
@@ -397,7 +421,7 @@ def execute_plan(plan, configs, *, stage="all", trainer=None):
             raise
 
     report()
-    if stage == "all" and manifest["version"] == 2:
+    if stage == "all" and manifest["version"] in (2, 3):
         # Complete each independent model before moving to the next pressure
         # level, so intermediate comparison rows arrive after every recovery.
         for item in manifest["searches"]:
@@ -443,6 +467,12 @@ def main(argv=None, *, default_config=DEFAULT_CONFIG):
         with exclusive_output(plan["output"]):
             reference_dir = Path(plan["output"]) / "reference"
             archive = args.baseline_archive or ROOT / manifest["reference_archive"]
+            if manifest["version"] == 3:
+                from prepare_uploaded_tinyimagenet import prepare
+                root = Path(plan["data"])
+                require(root.parts[-2:] == ("imagenet", "tiny-imagenet-200"), "Invalid TinyImageNet path")
+                require(archive.is_file() or reference_dir.is_dir(), f"Missing baseline archive: {archive}")
+                prepare(root.parent.parent)
             import_reference(archive.resolve(), reference_dir)
             reference = json.loads((reference_dir / "reference_provenance.json").read_text())
             plan = build_plan(manifest, output=args.output, data_root=args.data_root,

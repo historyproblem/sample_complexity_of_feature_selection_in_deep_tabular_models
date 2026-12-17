@@ -1,0 +1,14 @@
+{
+  "version": 3,
+  "experiment": "mobilenetv2_single_pass_weight_handoff",
+  "output": "outputs/runs/mobilenet_lambda_steps_20261217",
+  "data": "data/imagenet/tiny-imagenet-200",
+  "reference_archive": "outputs/baselines/mobilenet_baseline_partial.tar.gz",
+  "common": {
+    "seed": 42, "gate_threshold": 0.5, "mask_threshold": 0.9,
+    "bn_batches": 200, "lambda_max": 100.0,
+    "lambda_init": 0.0001, "log_step_init": 0.22314355131420976,
+    "warmup_epochs": 3, "search_epochs": 30, "recovery_epochs": 15
+  },
+  "bands_pp": [[2, 4], [4, 8], [6, 10]]
+}
