@@ -325,6 +325,9 @@ def execute_plan(plan, configs, *, stage="all", trainer=None):
                 "test_accuracy": result.get("test_accuracy"), "selected_recovery_epoch": result.get("selected_recovery_epoch"),
                 "recovery_dir": result.get("run_dir"), "error": result.get("error")})
             if manifest["version"] == 3:
+                if "test_baseline" in manifest:
+                    from mobilenet_lambda_pairs import add_baseline_comparison
+                    add_baseline_comparison(rows[-1], manifest["test_baseline"])
                 rows[-1].update(mode=spec["mode"], boosted_epochs=source.get("boosted_epochs"),
                                 max_boost_level=source.get("max_boost_level"))
         if manifest["version"] == 3:
@@ -445,7 +448,9 @@ def main(argv=None, *, default_config=DEFAULT_CONFIG):
     parser.add_argument("--config", type=Path, default=default_config)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--data-root", type=Path)
-    parser.add_argument("--baseline-archive", type=Path)
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--baseline-archive", type=Path)
+    inputs.add_argument("--baseline-dir", type=Path)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--stage", choices=("all", "search", "recover"), default="all")
     parser.add_argument("--dry-run", action="store_true")
@@ -466,14 +471,19 @@ def main(argv=None, *, default_config=DEFAULT_CONFIG):
             return 0
         with exclusive_output(plan["output"]):
             reference_dir = Path(plan["output"]) / "reference"
-            archive = args.baseline_archive or ROOT / manifest["reference_archive"]
             if manifest["version"] == 3:
                 from prepare_uploaded_tinyimagenet import prepare
                 root = Path(plan["data"])
                 require(root.parts[-2:] == ("imagenet", "tiny-imagenet-200"), "Invalid TinyImageNet path")
-                require(archive.is_file() or reference_dir.is_dir(), f"Missing baseline archive: {archive}")
+                from mobilenet_lambda_pairs import import_pair_inputs
+                require(not args.baseline_archive, "Use --baseline-dir for the paired experiment")
+                source = (args.baseline_dir or ROOT / manifest["reference_dir"]).resolve()
+                manifest["test_baseline"] = import_pair_inputs(source, reference_dir)
                 prepare(root.parent.parent)
-            import_reference(archive.resolve(), reference_dir)
+            else:
+                require(not args.baseline_dir, "Use --baseline-archive for this experiment")
+                archive = args.baseline_archive or ROOT / manifest["reference_archive"]
+                import_reference(archive.resolve(), reference_dir)
             reference = json.loads((reference_dir / "reference_provenance.json").read_text())
             plan = build_plan(manifest, output=args.output, data_root=args.data_root,
                               reference=reference, device=args.device)

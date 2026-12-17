@@ -1,19 +1,21 @@
 # MobileNetV2 on TinyImageNet-200, paired log steps
 
 Run from the server repository root with its existing GPU environment in
-`.venv`. The two input directories default to `/data` and `/outputs/baselines`.
-If the files are absent there the script checks `data` and `outputs/baselines`
-inside the repository. Set DATA_DIR and BASELINE_DIR to override the paths.
+`.venv`. The launcher uses `data/imagenet/tiny-imagenet-200` and
+`outputs/baselines/mobilenet_validation_reference` inside the repository.
+It also checks the equivalent paths under /data and /outputs if needed.
+DATA_DIR and BASELINE_DIR override the parent directories.
 
-* Upload all eight parts, from `tiny-imagenet-200.zip.part-a.sub-a` through
-  `tiny-imagenet-200.zip.part-d.sub-b`. The script verifies the joined SHA256
-  and restores the data under `imagenet/tiny-imagenet-200`. It keeps the parts
-  and reuses an existing dataset after counting the images.
-* Upload `mobilenet_baseline_partial.tar.gz`. The accepted archive is the
-  20261002_194727 pretrained baseline. Only the metadata and the validation
-  history are imported. Epochs 1–30 of the available 86 supply feedback.
-  No baseline fit or checkpoint load occurs. The search uses torchvision
-  IMAGENET1K_V2 weights, which must be cached or downloadable.
+* The launcher verifies and reuses the prepared images. The original eight
+  parts are only needed for restoring missing data when no ZIP is available.
+* Keep `history.csv`, `config_resolved.yaml` and `reference_provenance.json`
+  from the existing 20261002_194727 validation reference. The controller reads
+  epochs 1–30 from the verified 86-epoch history. No baseline archive is needed.
+* Put `mobilenet_tinyimagenet_45ep_test.csv` in the same folder. It contains the
+  published 45-epoch baseline comparison point (71.6%, 2,480,072 parameters).
+  This separate test score is used only for reporting. The unrelated ResNet
+  file `baseline (2).csv` is ignored. The source folder is read-only.
+* Torchvision IMAGENET1K_V2 weights must be cached or downloadable.
 
 ```bash
 git fetch origin feature/mobilenet-tinyimagenet-lambda-steps &&
@@ -57,6 +59,8 @@ See `outputs/runs/mobile_steps_<first 12 commit characters>/`. The per-run
 `comparison.csv` includes the validation and test fractions, selected epoch
 and physical parameter counts. The paired `pairs.csv` reports test percentages
 and accelerated minus fixed differences in percentage points and parameters.
-Deltas appear only for complete pairs. Search histories and resolved configs
+Each model also reports its test percentage minus 71.6 in percentage
+points and the percent of parameters saved relative to 2,480,072.
+Differences between modes appear only for complete pairs. Search histories and resolved configs
 remain available. Repeat the same command to reuse completed, verified
 stages. The runner refuses to overwrite an incomplete stage or changed inputs.

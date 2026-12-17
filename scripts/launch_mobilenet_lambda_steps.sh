@@ -8,19 +8,18 @@ root=$(pwd -P)
 commit=$(git rev-parse --verify "${1:?expected commit}^{commit}")
 mode=${2:-train}
 [[ "$mode" == train || "$mode" == --inspect-cpu || "$mode" == --inspect ]] || exit 2
-data=${DATA_DIR:-/data}
-baselines=${BASELINE_DIR:-/outputs/baselines}
-if [[ -z "${DATA_DIR:-}" && ! -f "$data/tiny-imagenet-200.zip.part-a.sub-a" &&
-      ! -f "$data/tiny-imagenet-200.zip" && ! -d "$data/imagenet/tiny-imagenet-200" ]]; then
-    data="$root/data"
+data=${DATA_DIR:-"$root/data"}
+baselines=${BASELINE_DIR:-"$root/outputs/baselines"}
+if [[ -z "${DATA_DIR:-}" && ! -d "$data/imagenet/tiny-imagenet-200" && -d /data/imagenet/tiny-imagenet-200 ]]; then
+    data=/data
 fi
-archive=mobilenet_baseline_partial.tar.gz
-if [[ -z "${BASELINE_DIR:-}" && ! -f "$baselines/$archive" ]]; then
-    baselines="$root/outputs/baselines"
+if [[ -z "${BASELINE_DIR:-}" && ! -d "$baselines/mobilenet_validation_reference" && -d /outputs/baselines/mobilenet_validation_reference ]]; then
+    baselines=/outputs/baselines
 fi
 [[ "$data" == /* ]] || data="$root/$data"
 [[ "$baselines" == /* ]] || baselines="$root/$baselines"
-echo "Data: $data | Reference: $baselines/$archive"
+reference="$baselines/mobilenet_validation_reference"
+echo "Data: $data | Reference: $reference"
 src="$root/outputs/sources/mobile_steps_${commit:0:12}"
 out="$root/outputs/runs/mobile_steps_${commit:0:12}"
 mkdir -p "$root/outputs/sources" "$root/outputs/logs"
@@ -45,7 +44,7 @@ fi
 cd "$src"
 runner=("$root/.venv/bin/python" -u scripts/run_mobilenet_six.py
         --config configs/mobilenet_lambda_steps.json --output "$out"
-        --data-root "$data/imagenet/tiny-imagenet-200" --baseline-archive "$baselines/$archive"
+        --data-root "$data/imagenet/tiny-imagenet-200" --baseline-dir "$reference"
         --device "$device")
 "${runner[@]}" --inspect
 [[ "$mode" == train ]] || exit 0

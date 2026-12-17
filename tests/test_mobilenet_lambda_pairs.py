@@ -70,6 +70,7 @@ class WithHistory(FakeTraining):
 
 def test_pairs_reporting_and_reuse(tmp_path):
     plan, configs = setup_pairs(tmp_path)
+    plan["manifest"]["test_baseline"] = dict(test_accuracy=.716, parameters=2480072)
     trainer = WithHistory()
     out = Path(plan["output"])
     result = cohort.execute_plan(plan, configs, trainer=trainer)
@@ -78,6 +79,9 @@ def test_pairs_reporting_and_reuse(tmp_path):
     with (out / "pairs.csv").open() as stream:
         rows = list(csv.DictReader(stream))
     assert len(rows) == 3
+    assert all(r["baseline_test_pct"] == "71.6" and r["fixed_minus_baseline_pp"] == "-1.6"
+               and r["accelerated_minus_baseline_pp"] == "-0.6" for r in rows)
+    assert result["models"][0]["params_saved_pct"] == pytest.approx(100 * (1 - 1200000 / 2480072))
     assert all(r["accelerated_minus_fixed_test_pp"] == "1.0" and r["boosted_epochs"] == "1" for r in rows)
     cohort.execute_plan(plan, configs, trainer=WithHistory(fail_at=1))
     path = out / "searches/s02_h04_fixed/cycle_0/run/history.csv"
@@ -129,3 +133,29 @@ def test_real_history_has_step_levels_and_frozen_pair_scores(tmp_path):
     assert result["completed_stage_epochs"] == 90 and SyntheticLoaders.test_reads == 2
     assert result["models"][0]["max_boost_level"] == 0
     assert all(r["status"] == "completed" for r in result["models"])
+
+
+def test_directory_input_keeps_validation_and_test_separate(tmp_path, monkeypatch):
+    archive = tmp_path / "baseline.tar.gz"
+    digest, _, _ = make_archive(archive)
+    src = prepare.import_reference(archive, tmp_path / "source", digest)
+    target = tmp_path / "run/reference"
+    monkeypatch.setattr(prepare, "EXPECTED_ARCHIVE_SHA256", digest)
+    monkeypatch.setattr(pairs, "HISTORY_SHA256", prepare.sha256_file(src / "history.csv"))
+    (src / "baseline (2).csv").write_text("Run,test_accuracy\nresnet_baseline_cifar10,0.93928\n")
+    with pytest.raises(FileNotFoundError):
+        pairs.import_pair_inputs(src, target)
+    (src / pairs.TEST_FILE).write_bytes((src / "baseline (2).csv").read_bytes())
+    with pytest.raises(ValueError, match="MobileNetV2"):
+        pairs.import_pair_inputs(src, target)
+    (src / pairs.TEST_FILE).write_text(
+        "Run,Run ID,model.trainable_parameters,test_accuracy,training_epochs\n"
+        "baseline_pretrained_mobilenetv2_tinyimagenet200_45_epochs,0,2480072,0.716,45\n")
+    baseline = pairs.import_pair_inputs(src, target)
+    assert baseline["test_accuracy"] == .716
+    assert (target / "history.csv").read_bytes() == (src / "history.csv").read_bytes()
+    assert not (target / "baseline (2).csv").exists()
+    assert pairs.import_pair_inputs(src, target) == baseline
+    (target / "history.csv").write_text("epoch,valid_accuracy\n1,0.716\n")
+    with pytest.raises(ValueError, match="incomplete or different"):
+        pairs.import_pair_inputs(src, target)
