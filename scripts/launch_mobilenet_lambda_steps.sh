@@ -25,7 +25,9 @@ src="$root/outputs/sources/mobile_steps_${commit:0:12}"
 out="$root/outputs/runs/mobile_steps_${commit:0:12}"
 mkdir -p "$root/outputs/sources" "$root/outputs/logs"
 if [[ ! -e "$src" ]]; then
-    git clone --quiet --no-checkout --shared "$root" "$src"
+    # FETCH_HEAD may be the only reference to the requested commit on a shallow server.
+    git init --quiet "$src"
+    git -C "$src" fetch --quiet --no-tags --depth=1 "$root" "$commit"
     git -C "$src" checkout --quiet --detach "$commit"
 fi
 [[ -d "$src/.git" && $(git -C "$src" rev-parse HEAD) == "$commit" &&
