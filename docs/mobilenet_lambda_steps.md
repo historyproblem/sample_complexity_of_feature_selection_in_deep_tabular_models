@@ -18,7 +18,7 @@ inside the repository. Set DATA_DIR and BASELINE_DIR to override the paths.
 ```bash
 git fetch origin feature/mobilenet-tinyimagenet-lambda-steps &&
 ref=$(git rev-parse FETCH_HEAD) &&
-git show "$ref:scripts/launch_mobilenet_lambda_steps.sh" | bash -s -- "$ref"
+git show "${ref}:scripts/launch_mobilenet_lambda_steps.sh" | bash -s -- "$ref"
 ```
 
 Append `--inspect` after the last argument to prepare data and verify the
