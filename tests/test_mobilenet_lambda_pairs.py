@@ -103,3 +103,29 @@ def test_part_names_and_corruption(tmp_path):
         tiny.prepare(tmp_path)
     assert not (tmp_path / "tiny-imagenet-200.zip").exists()
     assert len(tiny.find_parts(tmp_path)) == 8
+
+
+def test_real_history_has_step_levels_and_frozen_pair_scores(tmp_path):
+    """Run a tiny CPU fixture through the real staged search and recovery."""
+    from test_mobilenet_weight_handoff import _config, SyntheticLoaders
+    plan, configs = setup_pairs(tmp_path)
+    for field in ("runs", "searches"):
+        plan["manifest"][field] = plan["manifest"][field][:2]
+    plan["manifest"]["bands_pp"] = [[2, 4]]
+    for kind in configs:
+        tiny_configs = {}
+        for spec in plan["manifest"]["searches"]:
+            name = spec["id"]
+            src = configs[kind][name]
+            cfg = _config()
+            cfg.training_arguments.adaptive_lambda = src.training_arguments.adaptive_lambda
+            cfg.training_arguments.num_epochs = cfg.scheduler.T_max = 30
+            cfg.model.lambda_coef = src.model.lambda_coef
+            cfg.cyclic_channel_pruning = src.cyclic_channel_pruning
+            tiny_configs[name] = cfg
+        configs[kind] = tiny_configs
+    SyntheticLoaders.test_reads = 0
+    result = cohort.execute_plan(plan, configs)
+    assert result["completed_stage_epochs"] == 90 and SyntheticLoaders.test_reads == 2
+    assert result["models"][0]["max_boost_level"] == 0
+    assert all(r["status"] == "completed" for r in result["models"])
